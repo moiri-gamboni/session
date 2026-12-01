@@ -652,6 +652,14 @@ printf 'login=%s\nto=other@example.com\nreset=%s\n' "$ACCT" "$FR" > "$CFG/.sessi
 render "$P27a" SESSION_DATA_DIR="$TMP/data27u" SESSION_AUTO_SWITCH=off >/dev/null
 report absent "$([ -e "$CFG/.session-switch-soon" ] && echo present || echo absent)" \
     "case 27: ... as it is with the switcher off, on a render that asks for nothing"
+# A marker names the login the box is about to leave. One naming another login
+# is a move already made, and a /login writes no .session-login-switch to say
+# so: the sessions still holding it would compact on the login they moved to.
+printf 'login=other@example.com\nto=%s\nreset=%s\n' "$ACCT" "$FR" > "$CFG/.session-switch-soon"
+render "$P27a" SESSION_DATA_DIR="$TMP/data27x" >/dev/null
+report absent "$([ -e "$CFG/.session-switch-soon" ] && echo present || echo absent)" \
+    "case 27: a marker naming a login that is no longer the live one is removed, with everything on"
+rm -f "$CFG/.session-switch-soon"
 D27p="$TMP/data27p"
 render "$P27a" SESSION_DATA_DIR="$D27p" >/dev/null
 render "$P27b" SESSION_DATA_DIR="$D27p" >/dev/null    # now owned by this login

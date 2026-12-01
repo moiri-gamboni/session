@@ -15,9 +15,9 @@ import type { MainLoop } from './main-loop'
 // when the box has already switched, because compacting then reads the whole
 // context uncached on the new login: .session-login-switch newer than the
 // marker is that switch. A marker that is removed cancels what it asked for,
-// which is how SESSION_PRE_SWITCH_COMPACT=off and SESSION_AUTO_SWITCH=off reach
-// a session: the status line removes the marker, and this module never reads
-// the conf.
+// which is how SESSION_PRE_SWITCH_COMPACT=off, SESSION_AUTO_SWITCH=off and a
+// /login that moved the box reach a session: the status line removes the
+// marker, and this module reads neither the conf nor the live login.
 //
 // Compacting needs a context worth it and a cache that is warm: FLOOR tokens or
 // more, and a main-loop turn running or one that ended less than WARM_MS ago,

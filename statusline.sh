@@ -212,9 +212,17 @@ fi
 # goes, on any render: sessions that hold it pending would otherwise still
 # compact on it, and the plugin, which cannot read the conf, drops a marker
 # that is gone.
-if { [ "$SESSION_PRE_SWITCH_COMPACT" = off ] || [ "$SESSION_AUTO_SWITCH" != on ]; } \
-   && [ -e "$SESSION_CFG/.session-switch-soon" ]; then
-  rm -f "$SESSION_CFG/.session-switch-soon"
+#
+# So does one naming a login that is no longer the live one. The box has moved,
+# and where a /login moved it there is no .session-login-switch for the plugin
+# to see that by: a session still holding the marker would be stopped and
+# compacted on the login it moved to. A login this render cannot name removes
+# nothing.
+if [ -e "$SESSION_CFG/.session-switch-soon" ]; then
+  if [ "$SESSION_PRE_SWITCH_COMPACT" = off ] || [ "$SESSION_AUTO_SWITCH" != on ] \
+     || { [ "$_acct" != unknown ] && ! grep -qxF "login=$_acct" "$SESSION_CFG/.session-switch-soon"; }; then
+    rm -f "$SESSION_CFG/.session-switch-soon"
+  fi
 fi
 
 # --- Per-session usage sampling (read by `session usage`) ---
