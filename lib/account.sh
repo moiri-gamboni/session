@@ -1069,6 +1069,29 @@ acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--dry-run [--ass
   return $rc
 }
 
+# A saved login the decision screens out because its sign-in has ended: a
+# /login to it brings it back, and that moves the box as a switch does, with
+# the same rewrite of every warm session's context. An older sign-in of the
+# seat the box is on does not count: a /login to it moves nothing. Its token
+# cannot ask the usage endpoint, so it is judged on its last known figures and
+# counts unless they show the 5-hour or the weekly window still spent. A figure
+# nobody has does not rule it out, where a candidate's does: the box moves onto
+# a candidate unasked, and a person chooses to sign in.
+_acct_signed_out() {  # LIVE -> the first such login in vault order, or nothing
+  local live="$1" vf name f5 wk fb
+  while IFS= read -r vf; do
+    [ -n "$vf" ] || continue
+    name=$(acct_name_of "$vf")
+    { [ -n "$name" ] && [ "$name" != "$live" ]; } || continue
+    acct_signin_ended "$vf" || continue
+    ! acct_same_seat "$vf" "$(session_identity_file)" || continue
+    IFS=$'\t' read -r f5 _ wk _ fb _ <<<"$(acct_row "$name")"
+    [ "$(acct_tier "$(acct_blocked "$ACCT_SPENT_5H_PCT:$ACCT_SPENT_WEEK_PCT:$ACCT_SPENT_FABLE_PCT" "$f5" "$wk" "$fb" 0)")" -gt 0 ] || continue
+    printf '%s\n' "$name"
+    return 0
+  done < <(acct_paths)
+}
+
 # The ask behind the status line's compaction trigger (ACCT_SOON_5H_PCT,
 # ACCT_SOON_WEEK_PCT): tell the plugin the box is about to move, so it compacts
 # its large sessions while the old login's prompt cache is still warm
@@ -1076,29 +1099,32 @@ acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--dry-run [--ass
 # line, so nothing reads its output or its exit code.
 #
 # The marker is <config dir>/.session-switch-soon, three lines: login= the live
-# login, to= the login a cap would move the box to, reset= the epoch second the
-# window that crossed resets. It is written only when a login stands higher, so
-# a box with nowhere to go leaves the plugin inert, and not again while it
-# names this login and window, so the sessions compact once for it. The marker
-# names one window: with the weekly and the 5-hour figures both past their
-# compaction figures it follows whichever the status line last named, and each
-# change lets a session that has grown past the floor again compact again. A
-# session's figures change often, so the ask is also held to one per
+# login, to= the login a cap would move the box to or the signed-out one a
+# /login would bring back, reset= the epoch second the window that crossed
+# resets. It is written only when a login stands higher or, failing that, a
+# signed-out one could be signed in to again (_acct_signed_out, which to= then
+# names), so a box with nowhere to go leaves the plugin inert, and not again
+# while it names this login and window, so the sessions compact once for it.
+# The marker names one window: with the weekly and the 5-hour figures both past
+# their compaction figures it follows whichever the status line last named, and
+# each change lets a session that has grown past the floor again compact again.
+# A session's figures change often, so the ask is also held to one per
 # ACCT_SOON_ASK_S whatever it found: the stamp is taken before the probe, not
 # after, because the probe is the expense. Several sessions asking in the same
 # instant may each pass the stamp; their markers are identical, which the plugin
 # reads as one.
 #
 # `--dry-run --assume-spent` on the cap trigger is the decision a cap death on
-# the live login would take, so the marker covers both moves the box can make:
-# the one at a window's spent bar, onto a login serving every model, and the
-# one a cap death makes onto a login that serves everything but Fable.
+# the live login would take, so the marker covers both moves the box makes by
+# itself: the one at a window's spent bar, onto a login serving every model, and
+# the one a cap death makes onto a login that serves everything but Fable. The
+# move a person makes with /login is the fallback above.
 # The login the status line saw must still be the live one: a marker naming a
 # login the box has left would be read as a switch coming off the new one. The
 # ask runs outside the decision lock, so a decision can swap while it probes:
-# a switch marker that moved in the meantime means the box has left, and no
-# marker is written. One the swap writes just after this one is newer than it,
-# which the plugin reads as a switch.
+# a .session-login-switch that moved in the meantime means the box has left,
+# and no marker is written. One the swap writes just after this one is newer
+# than it, which the plugin reads as a switch.
 acct_switch_soon() {  # LOGIN RESET
   local login="$1" reset="$2" marker stamp now last out to switched before
   case "${SESSION_PRE_SWITCH_COMPACT:-on}" in
@@ -1127,7 +1153,8 @@ acct_switch_soon() {  # LOGIN RESET
   [ "$(_acct_out_val from "$out")" = "$login" ] || return 0
   [ "$(mtime_of "$switched")" = "$before" ] || return 0
   to=$(_acct_out_val to "$out")
-  [ -n "$to" ] && [ "$to" != - ] || return 0
+  { [ -n "$to" ] && [ "$to" != - ]; } || to=$(_acct_signed_out "$login")
+  [ -n "$to" ] || return 0
   # Renamed into place so a poll that catches the mtime never reads half of it.
   printf 'login=%s\nto=%s\nreset=%s\n' "$login" "$to" "$reset" > "$marker.$$" \
     && mv -f "$marker.$$" "$marker" || rm -f "$marker.$$"

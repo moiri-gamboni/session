@@ -8,16 +8,17 @@ import type { MainLoop } from './main-loop'
 // login's cache on its next request, so the larger the context, the more that
 // costs; compacted first, the new login caches a fraction of it. The CLI says a
 // switch is coming by writing the marker below when the live login nears the end
-// of a window and another saved login could take over (acct_switch_soon in the
-// CLI), three lines: login= the live login, to= the login the box would move
-// to, reset= the epoch second its window resets. The login and the reset name
-// the marker. A session compacts at most once for each marker, and not at all
-// when the box has already switched, because compacting then reads the whole
-// context uncached on the new login: .session-login-switch newer than the
-// marker is that switch. A marker that is removed cancels what it asked for,
-// which is how SESSION_PRE_SWITCH_COMPACT=off, SESSION_AUTO_SWITCH=off and a
-// /login that moved the box reach a session: the status line removes the
-// marker, and this module reads neither the conf nor the live login.
+// of a window and another saved login could take over, or a signed-out one
+// could be signed in to again (acct_switch_soon in the CLI), three lines: login=
+// the live login, to= the login the box would move to, reset= the epoch second
+// its window resets. The login and the reset name the marker. A session
+// compacts at most once for each marker, and not at all when the box has
+// already switched, because compacting then reads the whole context uncached on
+// the new login: .session-login-switch newer than the marker is that switch. A
+// marker that is removed cancels what it asked for, which is how
+// SESSION_PRE_SWITCH_COMPACT=off, SESSION_AUTO_SWITCH=off and a /login that
+// moved the box reach a session: the status line removes the marker, and this
+// module reads neither the conf nor the live login.
 //
 // Compacting needs a context worth it and a cache that is warm: FLOOR tokens or
 // more, and a main-loop turn running or one that ended less than WARM_MS ago,

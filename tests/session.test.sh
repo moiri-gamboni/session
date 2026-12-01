@@ -5835,7 +5835,7 @@ DFAILEOF
 
     # ── session --switch-soon: the marker the plugin compacts on ──────────────
     # One ask per quarter hour, one marker per login and window, and a marker
-    # only when a login could take over.
+    # only when a login could take over or be signed in to again.
     dsoon() {  # WORLD STUB LOGIN RESET [VAR=VAL ...] — one ask, as the status line makes it
         local w="$1" c="$2" l="$3" r="$4"; shift 4
         sess "$w" PATH="$c:$PATH" SESSION_ACCOUNTS_DIR="$w/vault" SESSION_NOW="$DCLOCK" \
@@ -5886,6 +5886,66 @@ DFAILEOF
     report 1 "$(dasked "$CN" tok-a)" "switch-soon: ... then asks again"
     report "$(printf 'login=a@example.com\nto=b@example.com\nreset=4000000000')" "$(cat "$MN" 2>&1)" \
         "switch-soon: ... and writes the marker once a login stands higher"
+
+    # No login the box could move to by itself, but a saved one whose sign-in
+    # has ended: a /login to it moves the box as a switch does, so it gets a
+    # marker, unless its last known figures show a window still spent.
+    dout() {  # WORLD LOGIN — a vault entry whose sign-in has ended
+        printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"tok-out","expiresAt":1000,"refreshTokenExpiresAt":2000}}\n' \
+            "$2" "$2" "$2" > "$1/vault/$2.json"
+    }
+    WO=$(dworld); CO=$(curlstub); MO="$WO/cfg/.session-switch-soon"
+    dlive "$WO" a@example.com tok-a
+    dvent "$WO" a@example.com tok-a; dvent "$WO" b@example.com tok-b; dout "$WO" c@example.com
+    dbody "$CO" tok-a 96 10 10; dbody "$CO" tok-b 100 10 10
+    DCLOCK=$DNOW
+    out=$(dsoon "$WO" "$CO" a@example.com 4000000000)
+    report "$(printf 'login=a@example.com\nto=c@example.com\nreset=4000000000')" "$(cat "$MO" 2>&1)" \
+        "switch-soon: with no login standing higher, a saved login whose sign-in has ended gets a marker: a /login to it would move the box"
+    report 0 "$(dasked "$CO" tok-out)" "switch-soon: ... its token never sent"
+    dbody "$CO" tok-b 10 10 10
+    DCLOCK=$(( DNOW + ACCT_SOON_ASK_S ))
+    out=$(dsoon "$WO" "$CO" a@example.com 4000003600)
+    report 'to=b@example.com' "$(grep '^to=' "$MO" 2>&1)" \
+        "switch-soon: ... and a login the box could move to by itself is named before it"
+
+    WOS=$(dworld); COS=$(curlstub); MOS="$WOS/cfg/.session-switch-soon"
+    dlive "$WOS" a@example.com tok-a
+    dvent "$WOS" a@example.com tok-a; dout "$WOS" c@example.com
+    dbody "$COS" tok-a 96 10 10
+    printf '{"rate_limits":{"seven_day":{"used_percentage":100,"resets_at":4000000000}}}\n' \
+        > "$WOS/data/last-status.c@example.com.json"
+    DCLOCK=$DNOW
+    out=$(dsoon "$WOS" "$COS" a@example.com 4000000000)
+    report absent "$([ -e "$MOS" ] && echo present || echo absent)" \
+        "switch-soon: a login whose sign-in has ended and whose last known week is still spent gets no marker"
+    printf '{"rate_limits":{"seven_day":{"used_percentage":100,"resets_at":1000}}}\n' \
+        > "$WOS/data/last-status.c@example.com.json"
+    DCLOCK=$(( DNOW + ACCT_SOON_ASK_S ))
+    out=$(dsoon "$WOS" "$COS" a@example.com 4000000000)
+    report 'to=c@example.com' "$(grep '^to=' "$MOS" 2>&1)" \
+        "switch-soon: ... and does once that week has reset"
+
+    # An older sign-in of the live seat, saved under another name: a /login to
+    # it leaves the box on the seat it is on, so it gets no marker. The same
+    # account in another organisation is another seat, and does.
+    dseat() {  # FILE ORG — make FILE's account a@example.com in ORG
+        jq --arg o "$2" '.oauthAccount = {emailAddress: "a@example.com", organizationUuid: $o}' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+    }
+    WOX=$(dworld); COX=$(curlstub); MOX="$WOX/cfg/.session-switch-soon"
+    dlive "$WOX" a@example.com tok-a
+    dvent "$WOX" a@example.com tok-a; dout "$WOX" c@example.com
+    dseat "$WOX/cfg/.claude.json" org-1; dseat "$WOX/vault/c@example.com.json" org-1
+    dbody "$COX" tok-a 96 10 10
+    DCLOCK=$DNOW
+    out=$(dsoon "$WOX" "$COX" a@example.com 4000000000)
+    report absent "$([ -e "$MOX" ] && echo present || echo absent)" \
+        "switch-soon: a signed-out entry for the seat the box is on gets no marker"
+    dseat "$WOX/vault/c@example.com.json" org-2
+    DCLOCK=$(( DNOW + ACCT_SOON_ASK_S ))
+    out=$(dsoon "$WOX" "$COX" a@example.com 4000000000)
+    report 'to=c@example.com' "$(grep '^to=' "$MOX" 2>&1)" \
+        "switch-soon: ... while the same account in another organisation does"
 
     # A login that serves everything but Fable is where a cap death would send
     # the box, though the status line's decision, asked before the cap, would

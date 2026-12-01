@@ -2682,7 +2682,8 @@ Plumbing (wired into settings.json + tmux by install.sh; not for interactive use
                                    ceiling; always exit 0, silent unless it stops
   session --switch-soon LOGIN RESET  the status line's ask shortly before a window
                                    is spent: if another login would take the box at
-                                   the cap, write <config dir>/.session-switch-soon
+                                   the cap, or a signed-out one could be signed in
+                                   to again, write <config dir>/.session-switch-soon
                                    for the plugin to compact its large sessions on
                                    (once per login and window, one ask per 15 minutes)
   session --focus-mark in|out C P  tmux client-focus logger (attended time)
