@@ -45,6 +45,7 @@ report() {
 }
 skip() { skipped=$((skipped + 1)); printf 'skip  %s (%s)\n' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+. "$SUITE/sections.sh"
 yesno() { if "$@"; then echo yes; else echo no; fi; }
 exists() { if [ -e "$1" ]; then echo present; else echo absent; fi; }
 endswith() { case "$1" in *"$2") return 0 ;; *) return 1 ;; esac; }
@@ -62,7 +63,6 @@ pcts() { printf '%s\n' "$1" | sed -n 's/.*│5h \([^ ]*\).*│wk \([^ ]*\).*/\1 
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-FH="$TMP/home"; mkdir -p "$FH"
 
 if ! have jq; then
     skip "cases 20-25: the statusline suite" "no jq — the statusline cannot render without it"
@@ -73,29 +73,46 @@ fi
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
-# SESSION_HOME under test: the shipped statusline and lib, plus a stub `session`
-# that records how the credential autosave called it.
-SHOME="$TMP/shome"
-mkdir -p "$SHOME/lib"
-cp "$SL" "$SHOME/statusline.sh"
-cp "$SDIR"/lib/*.sh "$SHOME/lib/"
-CALLS="$SHOME/.session-calls"
-cat > "$SHOME/session" <<'STUBEOF'
+ACCT="tester@example.com"
+
+# Built under whatever $TMP is when it is called: a section runs on a TMP of its
+# own, so what one section writes into these (the stub's record, the vault's
+# modes, a marker in the config dir) never reaches another.
+fixtures() {
+    FH="$TMP/home"; mkdir -p "$FH"
+
+    # SESSION_HOME under test: the shipped statusline and lib, plus a stub `session`
+    # that records how the credential autosave called it.
+    SHOME="$TMP/shome"
+    mkdir -p "$SHOME/lib"
+    cp "$SL" "$SHOME/statusline.sh"
+    cp "$SDIR"/lib/*.sh "$SHOME/lib/"
+    CALLS="$SHOME/.session-calls"
+    cat > "$SHOME/session" <<'STUBEOF'
 #!/usr/bin/env bash
 # Recording stub. The autosave is supposed to reach the `session` beside the
 # statusline, so the record lives beside this script too — no environment
 # plumbing, which matters because the render runs under `env -i`.
 printf '%s\n' "$*" >> "$(dirname "$0")/.session-calls"
 STUBEOF
-chmod +x "$SHOME/session"
-report yes "$(yesno test -x "$SHOME/session")" "fixture: the session stub is executable"
-report yes "$(yesno test -s "$SHOME/lib/common.sh")" "fixture: the lib was copied beside the statusline"
+    chmod +x "$SHOME/session"
 
-CFG="$TMP/cfg"; mkdir -p "$CFG"
-ACCT="tester@example.com"
-printf '{"oauthAccount":{"emailAddress":"%s"}}\n' "$ACCT" > "$CFG/.claude.json"
-printf '{"claudeAiOauth":{"accessToken":"live-token"}}\n' > "$CFG/.credentials.json"
-VAULT="$TMP/vault"; mkdir -p "$VAULT"
+    CFG="$TMP/cfg"; mkdir -p "$CFG"
+    printf '{"oauthAccount":{"emailAddress":"%s"}}\n' "$ACCT" > "$CFG/.claude.json"
+    printf '{"claudeAiOauth":{"accessToken":"live-token"}}\n' > "$CFG/.credentials.json"
+    VAULT="$TMP/vault"; mkdir -p "$VAULT"
+
+    # A second login's config dir, whose vault entry is newer than its credentials.
+    CFG26="$TMP/cfg26"; mkdir -p "$CFG26"
+    printf '{"oauthAccount":{"emailAddress":"other@example.com"}}\n' > "$CFG26/.claude.json"
+    cp "$CFG/.credentials.json" "$CFG26/.credentials.json"
+    touch "$VAULT/other@example.com.json"
+
+    P20a="$TMP/p20a.json"; mkpayload "$SID" 0.1234 41 62 "$FR" "$WR" "case twenty" > "$P20a"
+    P20b="$TMP/p20b.json"; mkpayload "$SID" 0.4321 47 63 "$FR" "$WR" "case twenty" > "$P20b"
+}
+
+section_setup() { TMP=$(mktemp -d "$TMP/section.XXXXXX"); fixtures; }
 
 SID="11111111-1111-1111-1111-111111111111"
 NOW=$(date +%s)
@@ -152,11 +169,14 @@ mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 # out" look for it.
 MARK='Fable 5 high│57k'
 
+fixtures
+report yes "$(yesno test -x "$SHOME/session")" "fixture: the session stub is executable"
+report yes "$(yesno test -s "$SHOME/lib/common.sh")" "fixture: the lib was copied beside the statusline"
+
+sec_case20() {
 echo "--- case 20: the cache carries only what is read back ---"
 
 D20="$TMP/data20"           # deliberately absent: the render has to create it
-P20a="$TMP/p20a.json"; mkpayload "$SID" 0.1234 41 62 "$FR" "$WR" "case twenty" > "$P20a"
-P20b="$TMP/p20b.json"; mkpayload "$SID" 0.4321 47 63 "$FR" "$WR" "case twenty" > "$P20b"
 CACHE20="$D20/last-status.$ACCT.json"
 
 # First sighting of this (session, pane): the tuple's owner is unknowable, so the
@@ -211,7 +231,9 @@ render "$TMP/garbage" SESSION_DATA_DIR="$D20" >/dev/null 2>&1
 report "$cache_before" "$(cat "$CACHE20")" "case 20: a malformed payload leaves the cache exactly as it was"
 report absent "$(if ls "$D20"/last-status.*.tmp* >/dev/null 2>&1; then echo present; else echo absent; fi)" \
     "case 20: ... and leaves no half-written temp file"
+}
 
+sec_overlap() {
 echo "--- overlapping renders of one login: the cache survives them whole ---"
 
 # Every render of one login writes the same cache, and renders overlap: several
@@ -284,7 +306,9 @@ report yes "$(yesno one_of "$(cat "$SNAPR")" '{"session_name":"fast, and the lon
     "race: ... and is one of the two renders' snapshots whole"
 report absent "$(if ls "$DR2/sessions"/.*.tmp* >/dev/null 2>&1; then echo present; else echo absent; fi)" \
     "race: neither render leaves a temp file in the snapshot directory"
+}
 
+sec_case21() {
 echo "--- case 21: one session-log row per changed cost ---"
 
 D21="$TMP/data21"
@@ -307,7 +331,9 @@ report 1 "$(wc -l < "$SLOG21" | tr -d ' ')" "case 21: an identical second render
 render "$P21b" SESSION_DATA_DIR="$D21" >/dev/null
 report 2 "$(wc -l < "$SLOG21" | tr -d ' ')" "case 21: a moved cost appends the next row"
 report "0.5678" "$(awk -F'\t' 'NR==2{print $3}' "$SLOG21")" "case 21: ... carrying the new cost"
+}
 
+sec_case22() {
 echo "--- case 22: the snapshot and the pane map ---"
 
 D22="$TMP/data22"
@@ -328,7 +354,9 @@ report "$SID" "$(cat "$D22/panes/42" 2>/dev/null)" \
 D22b="$TMP/data22b"
 render "$P22" SESSION_DATA_DIR="$D22b" >/dev/null
 report absent "$(exists "$D22b/panes")" "case 22: no pane map outside tmux"
+}
 
+sec_case23() {
 echo "--- case 23: two panes of one session keep separate limit sidecars ---"
 
 D23="$TMP/data23"
@@ -383,7 +411,9 @@ report "35% 41%" "$(pcts "$(render "$P23d" SESSION_DATA_DIR="$D23b" TMUX_PANE=%2
     "case 23: an owned pane 2 keeps displaying its own windows"
 report "50% 60%" "$(pcts "$(render "$P23c" SESSION_DATA_DIR="$D23b" TMUX_PANE=%1)")" \
     "case 23: ... while pane 1 displays its own, in the same session id"
+}
 
+sec_displayed() {
 echo "--- the displayed rate-limit numbers (the fresh/owned/foreign/stale selection) ---"
 
 # Cases 20-24 assert the files a render writes. These assert the line it PRINTS.
@@ -463,7 +493,9 @@ report 71 "$(jq -r '.rate_limits.five_hour.used_percentage' "$DSL/last-status.$A
     "seg: (fixture) the cache now holds the later 5h window"
 report "71% 40%" "$(pcts "$(render "$PL2" SESSION_DATA_DIR="$DSL" TMUX_PANE=%1)")" \
     "seg: an owned pane takes the newer 5h window from the cache and keeps its own weekly"
+}
 
+sec_case24() {
 echo "--- case 24: the credential autosave calls the session beside the statusline ---"
 
 D24="$TMP/data24"
@@ -497,8 +529,7 @@ env -i PATH="$PATH" HOME="$FH" TZ=UTC CLAUDE_CONFIG_DIR="$CFG_UNK" \
 report "" "$(cat "$CALLS")" "case 24: an unknown login never calls account save"
 report present "$(exists "$TMP/data24b/session-log.tsv")" \
     "case 24: ... and the render still does the rest of its work"
-
-echo "--- case 26: a fresh figure at a window's switch threshold asks for a decision ---"
+}
 
 # The decision runs detached, so the stub's record is polled for rather than
 # read straight after the render returns.
@@ -507,6 +538,10 @@ callwait() {  # -> the stub's record once it has a line, or after ~5 s
     while [ ! -s "$CALLS" ] && [ "$n" -lt 25 ]; do sleep 0.2; n=$(( n + 1 )); done
     cat "$CALLS"
 }
+
+sec_case26() {
+echo "--- case 26: a fresh figure at a window's switch threshold asks for a decision ---"
+
 D26="$TMP/data26"
 touch "$VAULT/$ACCT.json"   # newer than the credentials: no autosave call in the record
 P26a="$TMP/p26a.json"; mkpayload "$SID" 0.1 90 50 "$FR" "$WR" "switch" > "$P26a"
@@ -529,10 +564,6 @@ report "" "$(cat "$CALLS")" "case 26: ... and the same figure rendered again ask
 # outgoing login's windows while the identity names the incoming one. Its
 # figure must not ask: the previous figure was owned by another login.
 D26s="$TMP/data26s"
-CFG26="$TMP/cfg26"; mkdir -p "$CFG26"
-printf '{"oauthAccount":{"emailAddress":"other@example.com"}}\n' > "$CFG26/.claude.json"
-cp "$CFG/.credentials.json" "$CFG26/.credentials.json"
-touch "$VAULT/other@example.com.json"
 render "$P26a" SESSION_DATA_DIR="$D26s" >/dev/null
 render "$P26b" SESSION_DATA_DIR="$D26s" >/dev/null    # owned by the first login
 : > "$CALLS"
@@ -547,7 +578,9 @@ render "$P26a" SESSION_DATA_DIR="$D26o" >/dev/null
 render "$P26c" SESSION_DATA_DIR="$D26o" SESSION_AUTO_SWITCH=off >/dev/null
 sleep 1
 report "" "$(cat "$CALLS")" "case 26: with the switcher off, nothing is asked"
+}
 
+sec_case27() {
 echo "--- case 27: a fresh figure at 95% of the 5-hour window or 98% of the weekly asks for a compaction ahead of the switch ---"
 
 # Same shape as case 26: a first sighting is never fresh, and the ask runs
@@ -690,7 +723,9 @@ render "$P27c" SESSION_DATA_DIR="$D27s" CLAUDE_CONFIG_DIR="$CFG26" >/dev/null
 sleep 1
 report "" "$(cat "$CALLS")" \
     "case 27: the first fresh figure after a login switch asks nothing, as for the decision"
+}
 
+sec_case25() {
 echo "--- case 25: an unreadable lib is a refusal, not a wrong status line ---"
 
 NOLIB="$TMP/shome-nolib"
@@ -722,7 +757,9 @@ else
     report "" "$out25b" "case 25: ... printing no status line"
 fi
 chmod 644 "$UNREAD/lib/common.sh"
+}
 
+sec_gitignore() {
 echo "--- the data root's .gitignore ---"
 
 # The guard has to be keyed on the FILE, not the directory. Other paths create
@@ -747,7 +784,9 @@ printf '*\nSTAMP\n' > "$DG/.gitignore"
 render "$P20a" SESSION_DATA_DIR="$DG" >/dev/null
 report yes "$(yesno grep -q STAMP "$DG/.gitignore")" \
     "gitignore: a populated one is not rewritten on every render"
+}
 
+sec_walk() {
 echo "--- the entry walk: bounded, and immune to an inherited CDPATH ---"
 
 # A cyclic symlink cannot be exec'd — the kernel refuses to open the chain — so
@@ -791,7 +830,9 @@ cd_line=$(cd "$CDR/real" && env -i PATH="$PATH" HOME="$FH" TZ=UTC CDPATH="$CDR/d
 report absent "$(exists "$TMP/decoy-was-sourced")" \
     "CDPATH: an inherited CDPATH does not resolve SESSION_HOME into a foreign tree"
 report yes "$(yesno has "$cd_line" "$MARK")" "CDPATH: ... and the render still produces its line"
+}
 
+sec_tag() {
 echo "--- the multi-login tag ---"
 
 # The tag exists to say "these windows are not your usual login's". It is
@@ -806,7 +847,9 @@ notag_line=$(render "$P20b" SESSION_DATA_DIR="$D26" SESSION_PRIMARY_CFG="$CFG")
 report no "$(yesno endswith "$notag_line" " · ${CFG##*/}")" \
     "tag: the primary config dir renders no tag"
 report yes "$(yesno grep -q "$MARK" <<<"$notag_line")" "tag: the untagged line is still a status line"
+}
 
+sec_hold() {
 echo "--- the compaction hold ---"
 
 # `session --compact-gate` leaves sessions/<sid>.hold when it holds an automatic
@@ -843,7 +886,9 @@ rm -f "$CFG/.session-compact-off/$SID" "$DH/sessions/$SID.hold"
 : > "$CFG/.session-compact-off/22222222-2222-2222-2222-222222222222"
 report no "$(yesno has "$(render "$PH" SESSION_DATA_DIR="$DH")" 'compaction off')" "off: another session's marker says nothing about this one"
 rm -rf "$CFG/.session-compact-off"
+}
 
+sec_runs() {
 echo "--- headless runs the session started ---"
 
 # A `/code-review` run or a tasksync model run the session started ends the
@@ -1108,7 +1153,9 @@ runs_line=$(render_session "$SL_RUNS" "$PR" "!Python|$TMP/opt/tasks|push|t1")
 report yes "$(yesno endswith "$runs_line" '  ⟳ tasksync')" "runs: ... under a capitalised interpreter name too"
 runs_line=$(render_session "$SL_RUNS" "$PR" "claude|daemon|run|--origin|transient>$(run_argv '/code-review medium 9')")
 report no "$(yesno has "$runs_line" '⟳')" "runs: ... and leaves a hosted session's runs to it"
+}
 
+sec_facts() {
 echo "--- the compaction facts: tokens, window and the ceiling where Claude Code compacts ---"
 
 # sessions/<sid>.ctx is one line, `TOKENS WINDOW CEILING`, rewritten on every
@@ -1205,7 +1252,9 @@ PXN="$TMP/pctxn.json"; jq '.session_id = "-"' "$PX" > "$PXN"
 DCXN=$(mktemp -d "$TMP/dctx.XXXXXX")
 render "$PXN" SESSION_DATA_DIR="$DCXN" CLAUDE_CONFIG_DIR="$CFGX" >/dev/null
 report 0 "$(ls "$DCXN/sessions" 2>/dev/null | grep -c 'ctx$' || true)" "ctx: a payload with no session id writes none"
+}
 
+sec_task() {
 echo "--- the task segment ---"
 
 # The tasksync task the session is on, anchored on a link to its Notion row.
@@ -1463,6 +1512,9 @@ report yes "$(yesno has "$(badge)" " · $BODY")" "badge: a task.md with no front
 printf -- '---\nstatus: "Done"\n\n# never closed\n' > "$WS/tasks/$TSLUG/task.md"
 report yes "$(yesno has "$(badge)" " · $BODY")" "badge: ... nor does one whose frontmatter is never closed"
 rm -f "$WS/tasks/$TSLUG/task.md"
+}
+
+run_sections
 
 echo
 echo "$pass passed, $fail failed, $skipped skipped"
