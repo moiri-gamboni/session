@@ -73,9 +73,10 @@ SESSION_PRIMARY_CFG="${SESSION_PRIMARY_CFG:-$HOME/.claude}"
 # a session skips its own dir, lists the others' logins for reading, and
 # still switches only within its own vault.
 SESSION_PEER_CFGS="${SESSION_PEER_CFGS:-}"
-# attended idle-cap: seconds of credit past the last interaction
+# attended bridge: the longest silence between two interactions, in any tab or
+# on any device, that still counts as one stretch of attention
 SESSION_ATTEND_GRACE="${SESSION_ATTEND_GRACE:-600}"
-# The tail defaults to the bridge, which is what the single-number model was.
+# Seconds credited past the last interaction of a stretch; by default the bridge.
 SESSION_ATTEND_TAIL="${SESSION_ATTEND_TAIL:-$SESSION_ATTEND_GRACE}"
 # optional script run before `session resume` (a host's own pre-resume guard)
 SESSION_TMUX_MAIN_GUARD="${SESSION_TMUX_MAIN_GUARD:-}"

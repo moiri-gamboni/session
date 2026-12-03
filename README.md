@@ -85,7 +85,7 @@ On a shared machine, prefer a clone under your own home. The `statusLine` comman
 |---|---|
 | Hook entries only (`statusLine` refused or declined) | `session time` and everything hook-fed: turn counts, active time, waits, subagent spans. No rate-limit figures at all — the 5h/weekly data exists only as statusline stdin, so `session`, `session usage`, `--guard` and `--wait` have no cache to read and exit 1. |
 | Hook entries + `statusLine` | The overview, `usage`, `--guard`, `--wait`, `--compact`, `account`. `attended_s` falls back to active time and says so (`attended_basis: active`). |
-| The above + the tmux/cron focus lines | Attended time as focused-tab time, idle-capped at `SESSION_ATTEND_GRACE`; `watched` (active ∩ attended); `attended_basis: focus`. |
+| The above + the tmux/cron focus lines | Attended time as your one timeline of interactions across every tab and device, bridged at `SESSION_ATTEND_GRACE`; `watched` (active ∩ attended); `attended_basis: focus`. |
 | The above + the rewake entry (default) | A session paused by a usage cap wakes itself when the window resets or the login switches; one stopped by an authentication failure, when the login switches or, for a rejected credential, answers again or gets a new token. With two or more vaulted logins, a cap or authentication death also reaches a decision about moving the box to one of them before the waiter sleeps. |
 
 Nothing above is required by anything below it, and `session doctor` names which of them this machine currently has.
@@ -126,7 +126,7 @@ Then `uninstall.sh --bindir "$BINDIR"`, which should leave the scratch `settings
 | `session reboot` · `session resume` | snapshot every live session and reboot; reopen them ([Reboot and resume](#reboot-and-resume)) |
 | `session doctor` | check this install ([below](#session-doctor)) |
 
-**active** is the sum of turn spans, tool time included and the gaps between turns left out. **attended** is time the session's tmux tab was focused, ending `SESSION_ATTEND_TAIL` seconds (by default the `SESSION_ATTEND_GRACE` bridge, 600) after the last keypress or scroll ([Focus tracking](#focus-tracking)). **watched** is their overlap.
+**active** is the sum of turn spans, tool time included and the gaps between turns left out. **attended** is the time you spent on the session: from each of your interactions (a keypress or scroll in any tab or page, or a tab gaining focus) to your next one on any client when that comes within `SESSION_ATTEND_GRACE` seconds (600 by default), else `SESSION_ATTEND_TAIL` seconds after it (by default the bridge's value) ([Focus tracking](#focus-tracking)). **watched** is their overlap.
 
 ## `session doctor`
 
@@ -175,8 +175,8 @@ Everything is one environment variable with a default, declared once: the `SESSI
 | `SESSION_DATA_DIR` | `<config dir>/session-usage` | the data root, and with it every log, cache, snapshot and archive |
 | `SESSION_ACCOUNTS_DIR` | `<config dir>/accounts` | the credential vault |
 | `SESSION_RESUME_QUEUE` | `<root>/resume-queue.tsv` | the reboot snapshot |
-| `SESSION_ATTEND_GRACE` | `600` | the bridge: seconds of silence between two interactions still counted as one working stretch; also how recent a tmux client's input must be for [the compaction hold](#the-compaction-hold) to count the session as attended |
-| `SESSION_ATTEND_TAIL` | the bridge's value | seconds of attention credited after the last interaction of a stretch |
+| `SESSION_ATTEND_GRACE` | `600` | the bridge: seconds of silence between two interactions, on any tab or device, still counted as one working stretch; also how recent a tmux client's input must be for [the compaction hold](#the-compaction-hold) to count the session as attended |
+| `SESSION_ATTEND_TAIL` | the bridge's value | seconds of attention credited after the last interaction of a stretch, never past the next interaction or the focus-out of the tab it was made in |
 | `SESSION_TMUX_MAIN_GUARD` | unset | a script `session resume` runs before it opens windows |
 | `SESSION_AUTO_SWITCH` | `on` | whether a cap or authentication death, or the live login nearly spending a window, may move the box to another vaulted login by itself. `on` or `off` and nothing else: any other value is refused rather than guessed at, and every decision refuses until it is corrected |
 | `SESSION_PRE_SWITCH_COMPACT` | `on` | whether the live login nearing the end of a window, with another login to move to or to sign in to again, has the plugin compact its large sessions first ([Compacting ahead of a switch](#compacting-ahead-of-a-switch)). `on` or `off` and nothing else, validated like `SESSION_AUTO_SWITCH`; with `off` no marker is ever written, and it does nothing while `SESSION_AUTO_SWITCH` is `off` |
@@ -333,7 +333,7 @@ All three are written to a temp file named with the writer's pid in the same dir
 
 Four fields are the contract: `date` is a `%F` string, `attended_s` and `active_s` are integers, and **`attended_basis` is `focus` or `active`**. Nothing else is promised, and the rest of the object may change — `day`, for instance, is `today`, `yesterday` or the `%F` date of the audited day, and nothing reads it. `session doctor` check 6 asserts all four by running the command. A consumer should be laxer than the contract — require only `date` and `attended_s`, default `active_s` to 0 and an absent `attended_basis` to `focus` — so a build predating either field still books rather than refusing. Zeros rather than an error when nothing is logged yet, so a caller can always take a delta — but the command still **exits 1 while the turn log has no rows at all**, which is the "measurement was never on offer" state described above.
 
-`attended_basis` is `focus` when the **live** focus log has any rows (the machine is tracking focus) or when the read found focus rows for the window (a past day measured in the archive). Then `attended_s` is focused-tab time, idle-capped at `SESSION_ATTEND_GRACE`, and a session nobody looked at reads 0: a headless run, or any session before the day's first focused minute. Otherwise nothing measured attention, so rather than report a zero (which reads as "you were not there") the basis says `active` and `attended_s` equals `active_s`, the turn span. That figure is the time the agent worked, not a measurement of attention: a task logger should not book it as attended time.
+`attended_basis` is `focus` when the **live** focus log has any rows (the machine is tracking focus) or when the read found focus rows for the window (a past day measured in the archive). Then `attended_s` is the time you spent on the session on [the one timeline of your interactions](#focus-tracking), and a session nobody looked at reads 0: a headless run, or any session before the day's first focused minute. Otherwise nothing measured attention, so rather than report a zero (which reads as "you were not there") the basis says `active` and `attended_s` equals `active_s`, the turn span. That figure is the time the agent worked, not a measurement of attention: a task logger should not book it as attended time.
 
 A machine that had focus tracking but has logged no focus rows for longer than the 8-day retention reports `active` too: its tmux hooks have stopped firing.
 
@@ -356,11 +356,17 @@ set-hook -g "session-window-changed[0]" "run-shell -b 'session --focus-mark swit
 
 Then `tmux source-file ~/.tmux.conf`. Without them everything else still works, and `attended_basis` says `active`.
 
-The tick logs an activity mark, stamped with the client's actual input time, for every client with input in the last 90 seconds, focused or not; typing and scrolling both count (tmux mouse mode makes wheel events input). Attention stops accruing `SESSION_ATTEND_TAIL` seconds after the last interaction, so a tab left focused on an empty desk does not count. Another scheduler works in place of cron: `--focus-mark tick AGE` sets the recency window, which should be one tick interval plus some slack.
+The tick logs an activity mark, stamped with the client's actual input time, for every client with input in the last 90 seconds, focused or not; typing and scrolling both count (tmux mouse mode makes wheel events input). Another scheduler works in place of cron: `--focus-mark tick AGE` sets the recency window, which should be one tick interval plus some slack.
+
+**One person, one timeline.** Attended time follows you, not the tabs: each VS Code tab and each phone attachment is its own tmux client, and an activity mark or a focus-in on any of them is one interaction on a single timeline. Two consecutive interactions with no more than `SESSION_ATTEND_GRACE` seconds between them, on whatever clients, are one stretch of attention, and the time between them is credited to the session of the earlier one, up to the moment of the later: you were still with that session's output until you acted somewhere else. A focus-out inside a stretch ends nothing, so going to a browser and back is a pause like any other.
+
+After the last interaction of a stretch attention runs `SESSION_ATTEND_TAIL` more seconds, cut at the next interaction and at the focus-out of the tab it happened in, so a tab left focused on an empty desk stops counting. An interaction whose session cannot be told (no id on its row, none earlier for its pane, none in the live pane map) keeps the stretch going and is credited to no session. With the tail equal to the bridge, each interaction is credited the gap to the next one, at most the bridge.
+
+No instant is credited to two sessions: the attended figures of all sessions add up to the wall-clock time you attended anything (the `you` row of `session time --all`), and `session time --spans` prints non-overlapping `session id`, `start` and `end` intervals in epoch seconds. A day's figure is the part of that timeline inside the day, however the days were asked for (`--date` or `--from`/`--to`).
 
 The tmux forms of `--focus-mark` exit 0 and say nothing on a host without tmux — they run from a tmux hook and a cron line, neither of which has a reader.
 
-`session --focus-mark web in|out|act CLIENT SESSION_ID` logs a web client's attention (a page that stands in for the terminal) as attended time of that session, in the same rows and under the same idle cap and one-person rule as a tmux client: an `in` that nothing follows is credited `SESSION_ATTEND_TAIL` seconds, and a client that moves to another session sends `in` for it. `CLIENT` is `A-Za-z0-9_-`, up to 32 characters, and `SESSION_ID` a full session UUID; a malformed argument exits 2 with nothing written, a row that cannot be written exits 1, and neither tmux nor the cron tick is needed.
+`session --focus-mark web in|out|act CLIENT SESSION_ID` logs a web client's attention (a page that stands in for the terminal) as attended time of that session, in the same rows and on the same timeline as a tmux client: an `in` and an `act` are interactions, an `in` that nothing follows is credited `SESSION_ATTEND_TAIL` seconds, and a client that moves to another session sends `in` for it. `CLIENT` is `A-Za-z0-9_-`, up to 32 characters, and `SESSION_ID` a full session UUID; a malformed argument exits 2 with nothing written, a row that cannot be written exits 1, and neither tmux nor the cron tick is needed.
 
 ## The compaction hold
 

@@ -2044,7 +2044,7 @@ else
     report 360 "$(printf '%s' "$j" | jq -r '.attended_s')" "case 7: with no focus log, attended falls back to active"
 
     # A focus span with one input in it. GRACE=5 means attention accrues for 5s
-    # from the span's start and 5s from the act — not the whole 300s span.
+    # from the focus-in and 5s from the act — not the whole 300s span.
     printf '%s.000\tin\tpts/9\tvsc-a\t%%14\t%s\n%s.000\tact\tpts/9\tvsc-a\t%%14\t%s\n%s.000\tout\tpts/9\tvsc-a\t%%14\t%s\n' \
         $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3700 )) "$UUID" $(( DAY0 + 3900 )) "$UUID" \
         > "$W7/data/focus-log.tsv"
@@ -8904,130 +8904,316 @@ else
     report "1 0" "$rc $(grep -c . "$W32e/data/focus-log.tsv" || true)" "case 32: without perl to stamp the row, exit 1 and no row"
 fi
 
-echo "--- case 33: session autocompact switches automatic compaction off for one session ---"
+echo "--- case 33: attended time is one person's timeline across every client ---"
+
+if ! have jq; then
+    skip "case 33: one timeline" "no jq"
+else
+    UUID3=33333333-3333-3333-3333-333333333333
+    T33=$(( DAY0 + 3600 ))
+    MID33=$(( DAY0 + 86400 ))
+    NOW33=$(( DAY0 + 3 * 86400 ))   # past both days of the midnight case
+    w33() {  # -> a world with an empty focus log; `time` wants a turn log to exist
+        local w; w=$(world)
+        printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+            $(( DAY0 + 60 )) "$UUID2" $(( DAY0 + 120 )) "$UUID2" > "$w/data/turn-log.tsv"
+        : > "$w/data/focus-log.tsv"
+        printf '%s\n' "$w"
+    }
+    f33() {  # WORLD OFFSET EVENT CLIENT PANE SID — one focus row at T33+OFFSET
+        printf '%s.000\t%s\t%s\tvsc-x\t%s\t%s\n' $(( T33 + $2 )) "$3" "$4" "$5" "$6" >> "$1/data/focus-log.tsv"
+    }
+    # Spans as "<first char of the session id>:<start>..<end>" in seconds from an
+    # origin, in the order printed, so each case reads as the picture it checks.
+    rel33() {  # ORIGIN, spans on stdin
+        awk -F'\t' -v t0="$1" '{ printf "%s%s:%g..%g", (NR>1?" ":""), substr($1,1,1), $2-t0, $3-t0 }'
+    }
+    spans33() {  # WORLD [VAR=VAL ...] -- [time args] -> the raw spans
+        local w=$1; shift
+        sess "$w" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=300 SESSION_ATTEND_TAIL=10 "$@"
+    }
+    s33() { local w=$1; shift; spans33 "$w" "$@" -- time --spans | rel33 "$T33"; }
+    # "sum union": the seconds the spans add up to and the seconds they cover.
+    # They are equal exactly when no instant is credited twice.
+    su33() {
+        local w=$1; shift
+        spans33 "$w" "$@" -- time --spans | LC_ALL=C sort -t$'\t' -k2,2n | awk -F'\t' '
+            { sum += $3 - $2; if (!n) { cs = $2; ce = $3; n = 1 }
+              else if ($2 > ce) { u += ce - cs; cs = $2; ce = $3 } else if ($3 > ce) ce = $3 }
+            END { if (n) u += ce - cs; printf "%g %g", sum, u }'
+    }
+
+    # Two tabs, moving between them every 40 s for ten minutes: the time after
+    # each interaction is time with that session's output, up to the other tab's
+    # next interaction, so the minutes are one unbroken stretch: 600 s of
+    # switching and the tail after the last interaction.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"
+    for k in $(seq 1 15); do
+        if [ $(( k % 2 )) = 1 ]; then f33 "$W" $(( k * 40 )) in /dev/pts/2 %2 "$UUID2"
+        else f33 "$W" $(( k * 40 )) act /dev/pts/1 %1 "$UUID"; fi
+    done
+    f33 "$W" 600 act /dev/pts/2 %2 "$UUID2"
+    out=$(s33 "$W")
+    report "1:0..40 9:40..80 1:80..120 9:120..160" "$(printf '%s' "$out" | cut -d' ' -f1-4)" \
+        "case 33 [alternate]: a tab is credited until the other tab's next interaction"
+    report "9:600..610" "$(printf '%s' "$out" | awk '{print $NF}')" \
+        "case 33 [alternate]: the last interaction is followed by the tail"
+    report "610 610" "$(su33 "$W")" "case 33 [alternate]: ten minutes of switching are one continuous 610 s"
+    # The sessions' columns add up to the wall-clock row, which they never did
+    # while each tab was credited by itself.
+    out=$(sess "$W" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=300 SESSION_ATTEND_TAIL=10 -- time --all)
+    report "5m20s 4m50s 10m10s" "$(printf '%s\n' "$out" | awk '/^  11111111 /{a=$5} /^  99999999 /{b=$5} /^  you /{c=$2} END{print a, b, c}')" \
+        "case 33 [alternate]: time --all's attend column adds up to its wall-clock row"
+
+    # The bridge is inclusive: a pause of exactly the bridge is one stretch, one
+    # second more is two.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 300 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..300 9:300..310" "$(s33 "$W")" "case 33 [bridge]: a pause of exactly the bridge is one stretch"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 301 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..10 9:301..311" "$(s33 "$W")" "case 33 [bridge]: one second more and the first gets only the tail"
+
+    # Leaving the terminal for a browser is no break: a focus-out is ignored
+    # inside a stretch, whether the person comes back on another tab or on the
+    # same one.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"; f33 "$W" 20 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 out /dev/pts/1 %1 "$UUID"
+    f33 "$W" 100 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..100 9:100..110" "$(s33 "$W")" \
+        "case 33 [focus-out]: a focus-out then input elsewhere within the bridge does not cut the first tab short"
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"; f33 "$W" 20 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 out /dev/pts/1 %1 "$UUID"
+    f33 "$W" 200 in /dev/pts/1 %1 "$UUID"
+    report "1:0..210" "$(s33 "$W")" "case 33 [focus-out]: leaving and returning to the same tab within the bridge is bridged"
+
+    # After the last interaction the tail runs, and a focus-out of the tab it
+    # was made in cuts it short: nobody is looking at that tab's output any
+    # more. Another tab's focus-out says nothing about this one.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"
+    report "1:0..10" "$(s33 "$W")" "case 33 [tail]: a lone interaction is followed by the tail"
+    report "1:0..25" "$(s33 "$W" SESSION_ATTEND_TAIL=25)" "case 33 [tail]: ... which is SESSION_ATTEND_TAIL"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 4 out /dev/pts/1 %1 "$UUID"
+    report "1:0..4" "$(s33 "$W")" "case 33 [tail]: a focus-out after the last interaction ends the tail there"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 4 out /dev/pts/2 %2 "$UUID2"
+    report "1:0..10" "$(s33 "$W")" "case 33 [tail]: ... but only the focus-out of the tab the interaction was made in"
+    # A tail longer than the bridge never runs into the next stretch.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 50 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..50 9:50..150" "$(s33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100)" \
+        "case 33 [tail]: a tail longer than the bridge stops at the next interaction"
+    report "150 150" "$(su33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100)" \
+        "case 33 [tail]: ... so the sessions' time adds up to the time covered"
+    # The bridge and the tail also come as flags, which win over the environment.
+    report "1:0..50 9:50..150" "$(spans33 "$W" SESSION_ATTEND_GRACE=600 SESSION_ATTEND_TAIL=600 -- time --spans --bridge 5 --tail 100 | rel33 "$T33")" \
+        "case 33 [tail]: --bridge and --tail set the same two figures"
+    # With the tail equal to the bridge each interaction gets the gap to the
+    # next one, at most the bridge: one idle cap on the person's timeline.
+    report "1:0..5 9:50..55" "$(s33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=5)" \
+        "case 33 [tail]: with the tail equal to the bridge each interaction gets at most the bridge"
+
+    # An interaction whose session cannot be told (no id, no earlier stamp for
+    # its pane, no live pane map) is still the person acting: it joins the
+    # stretch, and the time credited to it belongs to no session.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 100 act /dev/pts/2 %9 -; f33 "$W" 200 act /dev/pts/3 %3 "$UUID3"
+    report "1:0..100 3:200..210" "$(s33 "$W")" \
+        "case 33 [unresolved]: an interaction with no session continues the stretch and is credited to none"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/2 %9 "$UUID2"; f33 "$W" 100 act /dev/pts/2 %9 -
+    report "9:0..110" "$(s33 "$W")" "case 33 [unresolved]: an unstamped row takes the id its pane last showed"
+    W=$(w33)
+    printf '%s' "$UUID3" > "$W/data/panes/8"
+    f33 "$W" 0 act /dev/pts/2 %8 -
+    report "3:0..10" "$(s33 "$W")" "case 33 [unresolved]: ... and failing that the live pane map's"
+
+    # A phone-style client that only ever logs acts (no focus flanks) is on the
+    # same timeline as the terminals.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"
+    f33 "$W" 60 act phone-1 phone-1 "$UUID2"
+    f33 "$W" 120 act /dev/pts/1 %1 "$UUID"
+    report "1:0..60 9:60..120 1:120..130" "$(s33 "$W")" "case 33 [phone]: acts of a client with no focus rows join the timeline"
+    report "130 130" "$(su33 "$W")" "case 33 [phone]: ... without crediting any instant twice"
+
+    # Clients interacting in the same second credit no instant twice.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 0 act /dev/pts/2 %2 "$UUID2"; f33 "$W" 0 act phone-1 phone-1 "$UUID3"
+    f33 "$W" 30 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 act /dev/pts/2 %2 "$UUID2"
+    out=$(su33 "$W")
+    report yes "$([ "${out% *}" = "${out#* }" ] && echo yes || echo no)" \
+        "case 33 [overlap]: interactions in the same second credit no instant twice (sum union: $out)"
+
+    # A day's figure does not depend on how it was asked for. A stretch across
+    # midnight is credited to the day on either side of it; --from/--to prints
+    # what each --date prints.
+    W=$(w33)
+    printf '%s.000\tin\t/dev/pts/1\tvsc-x\t%%1\t%s\n%s.000\tact\t/dev/pts/2\tvsc-x\t%%2\t%s\n%s.000\tact\t/dev/pts/2\tvsc-x\t%%2\t%s\n%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n' \
+        $(( MID33 - 100 )) "$UUID" $(( MID33 - 20 )) "$UUID2" $(( MID33 + 100 )) "$UUID2" $(( MID33 + 5000 )) "$UUID" \
+        >> "$W/data/focus-log.tsv"
+    d1=$(fmt_epoch "$DAY0" %F); d2=$(fmt_epoch "$MID33" %F)
+    day1=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d1" | rel33 "$MID33")
+    day2=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d2" | rel33 "$MID33")
+    rng=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --from "$d1" --to "$d2" | rel33 "$MID33")
+    report "1:-100..-20 9:-20..0" "$day1" "case 33 [midnight]: the day before gets the stretch up to midnight"
+    report "9:0..110 1:5000..5010" "$day2" "case 33 [midnight]: the day after gets the rest of it, credited to the same session"
+    report "$day1 $day2" "$rng" "case 33 [midnight]: --from/--to prints the spans of each --date"
+    # The tail reaches into the next day too, and the rows a day reads reach as
+    # far back as the longer of the tail and the bridge.
+    W=$(w33)
+    printf '%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n' $(( MID33 - 30 )) "$UUID" >> "$W/data/focus-log.tsv"
+    tl="SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100 SESSION_NOW=$NOW33"
+    day1=$(spans33 "$W" $tl -- time --spans --date "$d1" | rel33 "$MID33")
+    day2=$(spans33 "$W" $tl -- time --spans --date "$d2" | rel33 "$MID33")
+    rng=$(spans33 "$W" $tl -- time --spans --from "$d1" --to "$d2" | rel33 "$MID33")
+    report "1:-30..0 1:0..70" "$day1 $day2" "case 33 [midnight]: a tail longer than the bridge is split at midnight"
+    report "$day1 $day2" "$rng" "case 33 [midnight]: ... and --from/--to prints the same"
+
+    # A row with no session id takes the id its pane showed last, however many
+    # days back that was: in a --date run and in a range, whose per-day chunks
+    # carry the pane map they start from, across a day with no rows at all.
+    W=$(w33)
+    DAY3=$(( DAY0 + 2 * 86400 ))
+    printf '%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t-\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY3 + 3600 )) >> "$W/data/focus-log.tsv"
+    d3=$(fmt_epoch "$DAY3" %F)
+    one=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d3" | rel33 "$DAY3")
+    rng=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --from "$d1" --to "$d3" | rel33 "$DAY3")
+    report "1:3600..3610" "$one" "case 33 [pane map]: a row with no id takes the id its pane showed days before"
+    report "1:-169200..-169190 $one" "$rng" "case 33 [pane map]: ... and a range does the same across a day with no rows"
+    out=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --from "$d1" --to "$d3")
+    report "0:00:00 0:00:20" "$(printf '%s\n' "$out" | awk '$1==d2 {a=$3} $1=="total" {b=$2} END {print a, b}' d2="$d2")" \
+        "case 33 [range]: the per-day table prints an empty day as zero and totals the days"
+fi
+
+echo "--- case 34: session autocompact switches automatic compaction off for one session ---"
 
 # The marker is an empty file, <config dir>/.session-compact-off/<session id>,
 # which the PreCompact gate, the close compaction, the status line and the
 # plugin's compaction ahead of a switch each look for.
-W33=$(world)
-M33="$W33/cfg/.session-compact-off"
-rows33() { grep -c . "$W33/data/turn-log.tsv" || true; }
+W34=$(world)
+M34="$W34/cfg/.session-compact-off"
+rows34() { grep -c . "$W34/data/turn-log.tsv" || true; }
 
-: > "$W33/data/turn-log.tsv"
-out=$(sess "$W33" -- autocompact 2>&1); rc=$?
-report "0 absent" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [state]: bare, it only reports, and writes nothing"
-report yes "$(case "$out" in *'is on for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [state]: ... that automatic compaction is on"
-report 0 "$(rows33)" "case 33 [state]: ... and logs nothing"
+: > "$W34/data/turn-log.tsv"
+out=$(sess "$W34" -- autocompact 2>&1); rc=$?
+report "0 absent" "$rc $([ -e "$M34/$UUID" ] && echo present || echo absent)" "case 34 [state]: bare, it only reports, and writes nothing"
+report yes "$(case "$out" in *'is on for this session'*) echo yes ;; *) echo no ;; esac)" "case 34 [state]: ... that automatic compaction is on"
+report 0 "$(rows34)" "case 34 [state]: ... and logs nothing"
 
-: > "$W33/data/turn-log.tsv"
-out=$(sess "$W33" -- autocompact off 2>"$W33/err"); rc=$?
-report "0 present" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [off]: off exits 0 and writes the marker, named by the session id"
-report 0 "$(wc -c < "$M33/$UUID" | tr -d ' ')" "case 33 [off]: ... an empty file"
-report "off for this session only" "$(printf '%s' "$out" | grep -o 'off for this session only')" "case 33 [off]: ... saying what is now true"
-report yes "$(case "$out" in *'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... and how to turn it back on"
-report "h	off	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... and logs one h row, detail off, prompt id -"
-report "$UUID 6 1" "$(awk -F'\t' 'END{print $2, NF, NR}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... for this session, in six columns"
-report "700" "$(stat -c %a "$M33" 2>/dev/null || stat -f %Lp "$M33")" "case 33 [off]: ... in a folder only this user reads"
-out=$(sess "$W33" -- autocompact 2>&1)
-report yes "$(case "$out" in *'is off for this session'*'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 33 [state]: bare after off says it is off, and how to turn it on"
-report "1" "$(rows33)" "case 33 [state]: ... without another row"
-sess "$W33" -- autocompact off >/dev/null 2>&1; rc=$?
-report "0 present" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [off]: off twice is fine"
+: > "$W34/data/turn-log.tsv"
+out=$(sess "$W34" -- autocompact off 2>"$W34/err"); rc=$?
+report "0 present" "$rc $([ -e "$M34/$UUID" ] && echo present || echo absent)" "case 34 [off]: off exits 0 and writes the marker, named by the session id"
+report 0 "$(wc -c < "$M34/$UUID" | tr -d ' ')" "case 34 [off]: ... an empty file"
+report "off for this session only" "$(printf '%s' "$out" | grep -o 'off for this session only')" "case 34 [off]: ... saying what is now true"
+report yes "$(case "$out" in *'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 34 [off]: ... and how to turn it back on"
+report "h	off	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W34/data/turn-log.tsv")" "case 34 [off]: ... and logs one h row, detail off, prompt id -"
+report "$UUID 6 1" "$(awk -F'\t' 'END{print $2, NF, NR}' "$W34/data/turn-log.tsv")" "case 34 [off]: ... for this session, in six columns"
+report "700" "$(stat -c %a "$M34" 2>/dev/null || stat -f %Lp "$M34")" "case 34 [off]: ... in a folder only this user reads"
+out=$(sess "$W34" -- autocompact 2>&1)
+report yes "$(case "$out" in *'is off for this session'*'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 34 [state]: bare after off says it is off, and how to turn it on"
+report "1" "$(rows34)" "case 34 [state]: ... without another row"
+sess "$W34" -- autocompact off >/dev/null 2>&1; rc=$?
+report "0 present" "$rc $([ -e "$M34/$UUID" ] && echo present || echo absent)" "case 34 [off]: off twice is fine"
 
 # Another session's marker is its own.
-sess "$W33" -- autocompact off --sid "$UUID2" >/dev/null 2>&1
-report "present present" "$([ -e "$M33/$UUID2" ] && echo present || echo absent) $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [sid]: --sid names another session's marker"
-report "$UUID2" "$(awk -F'\t' 'END{print $2}' "$W33/data/turn-log.tsv")" "case 33 [sid]: ... and its row"
-out=$(sess "$W33" CLAUDE_CODE_SESSION_ID=a0000000-0000-0000-0000-000000000003 -- autocompact --sid "$UUID2" 2>&1)
-report yes "$(case "$out" in *'is off for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: --sid beats the environment's session"
-sess "$W33" -- autocompact --sid a0000000-0000-0000-0000-000000000004 off >/dev/null 2>&1; rc=$?
-report "0 present" "$rc $([ -e "$M33/a0000000-0000-0000-0000-000000000004" ] && echo present || echo absent)" "case 33 [sid]: ... and so does it written before the word"
+sess "$W34" -- autocompact off --sid "$UUID2" >/dev/null 2>&1
+report "present present" "$([ -e "$M34/$UUID2" ] && echo present || echo absent) $([ -e "$M34/$UUID" ] && echo present || echo absent)" "case 34 [sid]: --sid names another session's marker"
+report "$UUID2" "$(awk -F'\t' 'END{print $2}' "$W34/data/turn-log.tsv")" "case 34 [sid]: ... and its row"
+out=$(sess "$W34" CLAUDE_CODE_SESSION_ID=a0000000-0000-0000-0000-000000000003 -- autocompact --sid "$UUID2" 2>&1)
+report yes "$(case "$out" in *'is off for this session'*) echo yes ;; *) echo no ;; esac)" "case 34 [sid]: --sid beats the environment's session"
+sess "$W34" -- autocompact --sid a0000000-0000-0000-0000-000000000004 off >/dev/null 2>&1; rc=$?
+report "0 present" "$rc $([ -e "$M34/a0000000-0000-0000-0000-000000000004" ] && echo present || echo absent)" "case 34 [sid]: ... and so does it written before the word"
 
-: > "$W33/data/turn-log.tsv"
-out=$(sess "$W33" -- autocompact on 2>&1); rc=$?
-report "0 absent" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [on]: on exits 0 and removes the marker"
-report yes "$(case "$out" in *'on for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [on]: ... saying so"
-report "h	on	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-log.tsv")" "case 33 [on]: ... with an h row, detail on"
-report present "$([ -e "$M33/$UUID2" ] && echo present || echo absent)" "case 33 [on]: ... leaving another session's marker"
-sess "$W33" -- autocompact on >/dev/null 2>&1; rc=$?
-report 0 "$rc" "case 33 [on]: on with no marker is fine"
+: > "$W34/data/turn-log.tsv"
+out=$(sess "$W34" -- autocompact on 2>&1); rc=$?
+report "0 absent" "$rc $([ -e "$M34/$UUID" ] && echo present || echo absent)" "case 34 [on]: on exits 0 and removes the marker"
+report yes "$(case "$out" in *'on for this session'*) echo yes ;; *) echo no ;; esac)" "case 34 [on]: ... saying so"
+report "h	on	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W34/data/turn-log.tsv")" "case 34 [on]: ... with an h row, detail on"
+report present "$([ -e "$M34/$UUID2" ] && echo present || echo absent)" "case 34 [on]: ... leaving another session's marker"
+sess "$W34" -- autocompact on >/dev/null 2>&1; rc=$?
+report 0 "$rc" "case 34 [on]: on with no marker is fine"
 # A marker that cannot be removed is not turned on, whatever the message says.
-sess "$W33" -- autocompact off >/dev/null 2>&1; chmod 500 "$M33"
-out=$(sess "$W33" -- autocompact on 2>/dev/null); rc=$?
-chmod 700 "$M33"
-report "1 present []" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent) [$out]" "case 33 [on]: a marker that cannot be removed exits 1 and does not say it is on"
-sess "$W33" -- autocompact on >/dev/null 2>&1
+sess "$W34" -- autocompact off >/dev/null 2>&1; chmod 500 "$M34"
+out=$(sess "$W34" -- autocompact on 2>/dev/null); rc=$?
+chmod 700 "$M34"
+report "1 present []" "$rc $([ -e "$M34/$UUID" ] && echo present || echo absent) [$out]" "case 34 [on]: a marker that cannot be removed exits 1 and does not say it is on"
+sess "$W34" -- autocompact on >/dev/null 2>&1
 
 # Without a data root the row cannot be written, and the switch still is.
-W33b=$(world); rm -rf "$W33b/data"
-sess "$W33b" -- autocompact off >/dev/null 2>&1; rc=$?
-report "0 present absent" "$rc $([ -e "$W33b/cfg/.session-compact-off/$UUID" ] && echo present || echo absent) $([ -e "$W33b/data" ] && echo present || echo absent)" "case 33 [off]: with no data root the marker is written and no root is made for a row"
+W34b=$(world); rm -rf "$W34b/data"
+sess "$W34b" -- autocompact off >/dev/null 2>&1; rc=$?
+report "0 present absent" "$rc $([ -e "$W34b/cfg/.session-compact-off/$UUID" ] && echo present || echo absent) $([ -e "$W34b/data" ] && echo present || echo absent)" "case 34 [off]: with no data root the marker is written and no root is made for a row"
 
 # The PreCompact entry is what makes it hold anything, and the status line's
 # figures are what let it release at the full window.
 if have jq; then
-    W33c=$(world)
-    mkdir -p "$W33c/data/sessions"; printf '400000 1000000 367000\n' > "$W33c/data/sessions/$UUID.ctx"
-    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
-    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: with no settings.json there is nothing to warn about"
-    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true","timeout":2}]}]}}\n' > "$W33c/cfg/settings.json"
-    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
-    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: with the PreCompact --compact-gate entry wired, none"
-    printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash /x/session --turn-end || true"}]}]}}\n' > "$W33c/cfg/settings.json"
-    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
-    report "0 present" "$rc $([ -e "$W33c/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 33 [warn]: without the entry it still switches off and exits 0"
-    report yes "$(grep -q 'PreCompact' "$W33c/err" && grep -q -- '--compact-gate' "$W33c/err" && echo yes || echo no)" "case 33 [warn]: ... and says on stderr that no PreCompact --compact-gate entry is wired"
-    rm -f "$W33c/err"; printf 'not json' > "$W33c/cfg/settings.json"
-    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
-    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: a settings.json that cannot be read says nothing"
-    printf '{"hooks":{"Stop":[]}}\n' > "$W33c/cfg/settings.json"
-    out=$(sess "$W33c" -- autocompact on 2>&1 >/dev/null)
-    report "" "$out" "case 33 [warn]: turning it on warns of nothing"
+    W34c=$(world)
+    mkdir -p "$W34c/data/sessions"; printf '400000 1000000 367000\n' > "$W34c/data/sessions/$UUID.ctx"
+    sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W34c/err" ] && echo 'not empty' || echo empty)" "case 34 [warn]: with no settings.json there is nothing to warn about"
+    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true","timeout":2}]}]}}\n' > "$W34c/cfg/settings.json"
+    sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W34c/err" ] && echo 'not empty' || echo empty)" "case 34 [warn]: with the PreCompact --compact-gate entry wired, none"
+    printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash /x/session --turn-end || true"}]}]}}\n' > "$W34c/cfg/settings.json"
+    sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
+    report "0 present" "$rc $([ -e "$W34c/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 34 [warn]: without the entry it still switches off and exits 0"
+    report yes "$(grep -q 'PreCompact' "$W34c/err" && grep -q -- '--compact-gate' "$W34c/err" && echo yes || echo no)" "case 34 [warn]: ... and says on stderr that no PreCompact --compact-gate entry is wired"
+    rm -f "$W34c/err"; printf 'not json' > "$W34c/cfg/settings.json"
+    sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W34c/err" ] && echo 'not empty' || echo empty)" "case 34 [warn]: a settings.json that cannot be read says nothing"
+    printf '{"hooks":{"Stop":[]}}\n' > "$W34c/cfg/settings.json"
+    out=$(sess "$W34c" -- autocompact on 2>&1 >/dev/null)
+    report "" "$out" "case 34 [warn]: turning it on warns of nothing"
 
-    W33d=$(world)
-    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true"}]}]}}\n' > "$W33d/cfg/settings.json"
-    sess "$W33d" -- autocompact off >/dev/null 2>"$W33d/err"; rc=$?
-    report "0 present" "$rc $([ -e "$W33d/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 33 [ctx]: with no published figures it still switches off and exits 0"
-    report yes "$(grep -q "sessions/$UUID.ctx" "$W33d/err" && grep -q 'any size' "$W33d/err" && echo yes || echo no)" \
-        "case 33 [ctx]: ... and says on stderr that the hold then cannot tell when the window is full"
-    sess "$W33d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W33d/err"
-    report yes "$(grep -q "sessions/$UUID2.ctx" "$W33d/err" && echo yes || echo no)" "case 33 [ctx]: ... naming the session it was asked about"
-    mkdir -p "$W33d/data/sessions"; printf '400000 1000000 367000\n' > "$W33d/data/sessions/$UUID2.ctx"
-    sess "$W33d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W33d/err"
-    report "empty" "$([ -s "$W33d/err" ] && echo 'not empty' || echo empty)" "case 33 [ctx]: with that session's figures published, nothing is said"
+    W34d=$(world)
+    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true"}]}]}}\n' > "$W34d/cfg/settings.json"
+    sess "$W34d" -- autocompact off >/dev/null 2>"$W34d/err"; rc=$?
+    report "0 present" "$rc $([ -e "$W34d/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 34 [ctx]: with no published figures it still switches off and exits 0"
+    report yes "$(grep -q "sessions/$UUID.ctx" "$W34d/err" && grep -q 'any size' "$W34d/err" && echo yes || echo no)" \
+        "case 34 [ctx]: ... and says on stderr that the hold then cannot tell when the window is full"
+    sess "$W34d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W34d/err"
+    report yes "$(grep -q "sessions/$UUID2.ctx" "$W34d/err" && echo yes || echo no)" "case 34 [ctx]: ... naming the session it was asked about"
+    mkdir -p "$W34d/data/sessions"; printf '400000 1000000 367000\n' > "$W34d/data/sessions/$UUID2.ctx"
+    sess "$W34d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W34d/err"
+    report "empty" "$([ -s "$W34d/err" ] && echo 'not empty' || echo empty)" "case 34 [ctx]: with that session's figures published, nothing is said"
 fi
 
 # What is not a session, or not a command.
-bad33() {  # LABEL ARGS...
+bad34() {  # LABEL ARGS...
     local label=$1; shift
-    out=$(sess "$W33" -- autocompact "$@" 2>&1 >/dev/null); rc=$?
-    report "2 yes" "$rc $(case "$out" in *'Usage: session autocompact'*) echo yes ;; *) echo no ;; esac)" "case 33 [usage]: $label exits 2 with the usage"
+    out=$(sess "$W34" -- autocompact "$@" 2>&1 >/dev/null); rc=$?
+    report "2 yes" "$rc $(case "$out" in *'Usage: session autocompact'*) echo yes ;; *) echo no ;; esac)" "case 34 [usage]: $label exits 2 with the usage"
 }
-bad33 "an unknown word" sometimes
-bad33 "a second state" off on
-bad33 "--sid with no id" off --sid
-bad33 "an unknown option" off --force
-ls "$M33" > "$W33/before"
+bad34 "an unknown word" sometimes
+bad34 "a second state" off on
+bad34 "--sid with no id" off --sid
+bad34 "an unknown option" off --force
+ls "$M34" > "$W34/before"
 for id in "../x" "a/b" "a b" "x;y" ""; do
-    out=$(sess "$W33" -- autocompact off --sid "$id" 2>&1 >/dev/null); rc=$?
-    report "2 yes" "$rc $(case "$out" in *"not a session id"*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: '$id' is refused as a session id"
+    out=$(sess "$W34" -- autocompact off --sid "$id" 2>&1 >/dev/null); rc=$?
+    report "2 yes" "$rc $(case "$out" in *"not a session id"*) echo yes ;; *) echo no ;; esac)" "case 34 [sid]: '$id' is refused as a session id"
 done
-report "$(cat "$W33/before")" "$(ls "$M33")" "case 33 [sid]: ... and nothing is written for it"
-report 0 "$(sess "$W33" -- autocompact -h >/dev/null 2>&1; echo $?)" "case 33 [usage]: -h exits 0"
+report "$(cat "$W34/before")" "$(ls "$M34")" "case 34 [sid]: ... and nothing is written for it"
+report 0 "$(sess "$W34" -- autocompact -h >/dev/null 2>&1; echo $?)" "case 34 [usage]: -h exits 0"
 
 # With no session id to be had (nothing in the environment, and no Claude Code
 # among the ancestors, which a detached process has not), it says so.
 if have perl && [ -d /proc/self ]; then
-    W33d=$(world)
-    rm -f "$W33d/out" "$W33d/rc"
+    W34d=$(world)
+    rm -f "$W34d/out" "$W34d/rc"
     perl -e 'use POSIX; defined(my $p = fork) or exit 1; exit if $p; POSIX::setsid(); exec @ARGV' \
-        env -i PATH="$PATH" HOME="$FH" CLAUDE_CONFIG_DIR="$W33d/cfg" SESSION_DATA_DIR="$W33d/data" \
-        bash -c 'bash "$0" autocompact off >"$1/out" 2>&1 </dev/null; echo $? > "$1/rc"' "$BIN" "$W33d"
-    i=0; while [ ! -s "$W33d/rc" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$(( i + 1 )); done
-    report "1 yes absent" "$(cat "$W33d/rc") $(grep -q 'not inside a Claude Code session' "$W33d/out" && echo yes || echo no) $([ -d "$W33d/cfg/.session-compact-off" ] && echo present || echo absent)" \
-        "case 33 [sid]: outside any session, it says so, exits 1 and writes nothing"
+        env -i PATH="$PATH" HOME="$FH" CLAUDE_CONFIG_DIR="$W34d/cfg" SESSION_DATA_DIR="$W34d/data" \
+        bash -c 'bash "$0" autocompact off >"$1/out" 2>&1 </dev/null; echo $? > "$1/rc"' "$BIN" "$W34d"
+    i=0; while [ ! -s "$W34d/rc" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$(( i + 1 )); done
+    report "1 yes absent" "$(cat "$W34d/rc") $(grep -q 'not inside a Claude Code session' "$W34d/out" && echo yes || echo no) $([ -d "$W34d/cfg/.session-compact-off" ] && echo present || echo absent)" \
+        "case 34 [sid]: outside any session, it says so, exits 1 and writes nothing"
 else
-    skip "case 33 [sid]: outside any session" "no perl or /proc"
+    skip "case 34 [sid]: outside any session" "no perl or /proc"
 fi
 
 echo
