@@ -396,8 +396,8 @@ uarchive="$SESSION_ARCHIVE"
 # used to put anything past the horizon out of reach — `session time --date` on
 # such a day reported "nothing logged" for a day that was in fact worked. Every
 # reader sorts by timestamp anyway, so covering all of history is just a matter
-# of handing it both halves. `log_srcs <live> <since>` echoes the files a read
-# back to <since> needs, oldest first.
+# of handing it both halves. `log_srcs <live> <since> [<now>]` echoes the files
+# a read back to <since> needs, oldest first.
 #
 # The archive is skipped only where the live file PROVABLY covers <since>: the
 # request is inside the retention floor, AND the live file's first row predates
@@ -408,12 +408,19 @@ uarchive="$SESSION_ARCHIVE"
 # recovery tracks each session's cumulative prefix (prev[] in the "g" pass), so
 # a half-read file would change the answers rather than just shorten them.
 log_srcs() {
-  local live=$1 since="${2:-0}" arch="$uarchive/${1##*/}" floor first
-  floor=$(( $(now_epoch) - SESSION_LIVE_FLOOR_DAYS * 86400 ))
+  local live=$1 since="${2:-0}" now="${3:-}" arch="$uarchive/${1##*/}" floor first
+  [ -n "$now" ] || now=$(now_epoch)
+  floor=$(( now - SESSION_LIVE_FLOOR_DAYS * 86400 ))
   if [ -s "$live" ] && [ "$since" -ge "$floor" ]; then
-    # printf %d, not print $1+0: the focus log's stamps carry milliseconds, and
-    # awk renders a non-integral one through OFMT as 1.78779e+09.
-    first=$(awk -F'\t' 'NR==1{printf "%d\n", $1; exit}' "$live")
+    # A first stamp of plain digits is read in place; anything else (the focus
+    # log's millisecond stamps, a blank or non-numeric one) goes through awk's
+    # printf %d, not print $1+0, which would render a non-integral one through
+    # OFMT as 1.78779e+09.
+    IFS=$'\t' read -r first _ <"$live" || true
+    case "$first" in
+      ''|*[!0-9]*|????????????????*)
+        first=$(awk -F'\t' 'NR==1{printf "%d\n", $1; exit}' "$live") ;;
+    esac
     # > 0, not just non-empty: printf %d of a blank or non-numeric first field
     # is 0, and 0 predates every midnight — one degenerate row at the head of
     # the file would otherwise "prove" that the live log covers all of history
@@ -2905,10 +2912,14 @@ done
 # One live login at a time (`session account`). The email is the tracking key:
 # per-login cache file, and the attribution filter over session-log column 21.
 cfg="$SESSION_CFG"
-acct=$(session_login)
-# --file wins; otherwise the per-login cache under the data root. There is no
-# unkeyed fallback file: a shared cache would report another login's windows.
-[ -n "$cache" ] || cache=$(session_cache_path)
+# `session time` reads the three logs and no login-keyed file, and naming the
+# login costs two jq runs, so it does not ask.
+if [ "$submode" != time ]; then
+  acct=$(session_login)
+  # --file wins; otherwise the per-login cache under the data root. There is no
+  # unkeyed fallback file: a shared cache would report another login's windows.
+  [ -n "$cache" ] || cache=$(session_cache_path)
+fi
 
 # a typo in a guard spec errors instead of silently disabling pacing
 valid_spec() {
@@ -2986,7 +2997,12 @@ if [ "${submode:-}" = time ]; then
     dayword=yesterday
   else
     midnight=$(epoch_of '00:00'); dayend=$now
-    daylabel="today since $(fmt_epoch "$midnight" '%H:%M %Z')"
+    # Only the table and the text report print the label, and formatting it is a
+    # perl run.
+    daylabel=""
+    if [ "${spansout:-0}" != 1 ] && { [ "$mode" != json ] || [ "$all" = 1 ]; }; then
+      daylabel="today since $(fmt_epoch "$midnight" '%H:%M %Z')"
+    fi
     dayword=today
   fi
   # An empty boundary is not a small problem: every window filter below is an
@@ -3012,9 +3028,9 @@ if [ "${submode:-}" = time ]; then
     [ "$rend" -gt "$now" ] && rend=$now
     midnight=$rstart; dayend=$rend
   fi
-  tlogs=(); while IFS= read -r l; do tlogs+=("$l"); done < <(log_srcs "$tlog" "$midnight")
-  flogs=(); while IFS= read -r l; do flogs+=("$l"); done < <(log_srcs "$flog" "$midnight")
-  slogs=(); while IFS= read -r l; do slogs+=("$l"); done < <(log_srcs "$slog" "$midnight")
+  tlogs=(); while IFS= read -r l; do tlogs+=("$l"); done < <(log_srcs "$tlog" "$midnight" "$now")
+  flogs=(); while IFS= read -r l; do flogs+=("$l"); done < <(log_srcs "$flog" "$midnight" "$now")
+  slogs=(); while IFS= read -r l; do slogs+=("$l"); done < <(log_srcs "$slog" "$midnight" "$now")
   [ ${#tlogs[@]} -gt 0 ] || { echo "session: no turn log yet at $tlog (the per-turn hooks append it)" >&2; exit 1; }
   fmt_d() { local s=$1; (( s<0 )) && s=0
             if (( s>=3600 )); then printf '%dh%02dm' $((s/3600)) $(((s%3600)/60))
@@ -3027,7 +3043,8 @@ if [ "${submode:-}" = time ]; then
   pmap=""; flogf=""
   if [ ${#flogs[@]} -gt 0 ]; then
     if [ -d "$panedir" ]; then
-      pmap=$(for f in "$panedir"/*; do [ -e "$f" ] || continue; printf '%%%s\t%s\n' "${f##*/}" "$(cat "$f")"; done)
+      # $(<file), not $(cat file): a fork per pane file, 0.2 s for 50 of them
+      pmap=$(for f in "$panedir"/*; do [ -e "$f" ] || continue; printf '%%%s\t%s\n' "${f##*/}" "$(<"$f")"; done)
     fi
     ftmp="${TMPDIR:-/tmp}/.session-time.$$"
     rm -rf "$ftmp" && mkdir -p "$ftmp" || { echo "session time: cannot write under ${TMPDIR:-/tmp}" >&2; exit 1; }
@@ -3069,7 +3086,7 @@ if [ "${submode:-}" = time ]; then
   attend_fspans() {
     local mid="$1" dend="$2" src="$3"
     [ -s "$src" ] || return 0
-    awk -F'\t' -v mid="$mid" -v dend="$dend" -v pm="$pmap" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
+    LC_ALL=C awk -F'\t' -v mid="$mid" -v dend="$dend" -v pm="$pmap" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
       BEGIN {
         n=split(pm, L, "\n"); for (i=1;i<=n;i++) if (split(L[i], kv, "\t")==2) sid[kv[1]]=kv[2]
         lo=mid-(G>T ? G : T); hi=dend+G
@@ -3127,8 +3144,8 @@ if [ "${submode:-}" = time ]; then
   # subintervals. attend_fspans never overlaps them, so this is also their sum;
   # the union is what keeps the figure wall-clock whatever the spans are.
   union_secs() {  # $1 = "sid \t start \t end" rows -> union seconds
-    awk -F'\t' 'NF==3 { printf "%.3f\t%.3f\n", $2, $3 }' <<<"$1" \
-      | LC_ALL=C sort -k1,1n | awk -F'\t' '
+    LC_ALL=C awk -F'\t' 'NF==3 { printf "%.3f\t%.3f\n", $2, $3 }' <<<"$1" \
+      | LC_ALL=C sort -k1,1n | LC_ALL=C awk -F'\t' '
         { s=$1+0; e=$2+0
           if (!n) { cs=s; ce=e; n=1; next }
           if (s>ce) { tot+=ce-cs; cs=s; ce=e } else if (e>ce) ce=e }
@@ -3158,7 +3175,7 @@ if [ "${submode:-}" = time ]; then
     # arrived, as "map" rows: a pane's sid may have been stamped days earlier,
     # and attend_fspans takes those rows as mapping and never as an event.
     if [ -n "$flogf" ]; then
-      awk -F'\t' -v B="$bounds" -v dir="$ftmp" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
+      LC_ALL=C awk -F'\t' -v B="$bounds" -v dir="$ftmp" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
         function dump(day,   p) { for (p in seen) printf "0\tmap\t-\t-\t%s\t%s\n", p, seen[p] > (dir "/d" day) }
         BEGIN { n=split(B, b, " "); reach=(G>T ? G : T); lo=1; hi=0 }
         { ts=$1+0
@@ -3192,7 +3209,7 @@ if [ "${submode:-}" = time ]; then
   # yesterday's tail instead of emitting a spurious flank.
   gevents=""
   if [ ${#slogs[@]} -gt 0 ]; then
-    gevents=$(LC_ALL=C sort -t$'\t' -k1,1n "${slogs[@]}" | awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+    gevents=$(LC_ALL=C sort -t$'\t' -k1,1n "${slogs[@]}" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
       NF>=8 && $2!="" {
         if (($2 in prev) && $8+0>prev[$2] && $1+0>=mid && $1+0<dend)
           printf "%s\t%s\tg\t-\t-\t-\n", $1, $2
@@ -3200,7 +3217,7 @@ if [ "${submode:-}" = time ]; then
   fi
   tmerged=$({ cat "${tlogs[@]}"; [ -n "$gevents" ] && printf '%s\n' "$gevents"; } \
     | LC_ALL=C sort -t$'\t' -k1,1n)
-  rows=$(awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+  rows=$(LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
     function credit(sid,   d) {         # an unclosed turn: count start→last evidence
       d=alive[sid]-pend[sid]
       if (d>0) { act[sid]+=d; if (d>mx[sid]) mx[sid]=d }
@@ -3242,7 +3259,7 @@ if [ "${submode:-}" = time ]; then
   # (log-time resolution; pane-map fallback for pre-first-render rows). Turn
   # spans mirror ACTIVE exactly: closed turns whole, unclosed turns up to their
   # last evidence (same "g"/intra-turn crediting as the rows pass).
-  tspans=$(awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+  tspans=$(LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
     function flush(sid) {
       if (pend[sid] && alive[sid]>pend[sid])
         printf "%s\t%s\t%s\n", sid, pend[sid], alive[sid]
@@ -3269,13 +3286,12 @@ if [ "${submode:-}" = time ]; then
     exit 0
   fi
   # attended total + last-attended ts per sid (from the attended spans)
-  fatt=$(awk -F'\t' 'NF==3 { att[$1]+=$3-$2; if ($3+0>last[$1]) last[$1]=$3+0 }
+  fatt=$(LC_ALL=C awk -F'\t' 'NF==3 { att[$1]+=$3-$2; if ($3+0>last[$1]) last[$1]=$3+0 }
     END { for (s in att) printf "%s\t%d\t%d\n", s, att[s], last[s] }' <<<"$fspans")
-  funion=$(union_secs "$fspans")
   # watched = per-sid overlap of the two interval sets (sweep line over flanks)
-  wov=$({ awk -F'\t' 'NF==3 {printf "%s\t%s\t+T\n%s\t%s\t-T\n", $1,$2,$1,$3}' <<<"$tspans"
-          awk -F'\t' 'NF==3 {printf "%s\t%s\t+F\n%s\t%s\t-F\n", $1,$2,$1,$3}' <<<"$fspans"
-        } | LC_ALL=C sort -t$'\t' -k1,1 -k2,2n | awk -F'\t' '
+  wov=$({ LC_ALL=C awk -F'\t' 'NF==3 {printf "%s\t%s\t+T\n%s\t%s\t-T\n", $1,$2,$1,$3}' <<<"$tspans"
+          LC_ALL=C awk -F'\t' 'NF==3 {printf "%s\t%s\t+F\n%s\t%s\t-F\n", $1,$2,$1,$3}' <<<"$fspans"
+        } | LC_ALL=C sort -t$'\t' -k1,1 -k2,2n | LC_ALL=C awk -F'\t' '
       NF==3 {
         if ($1!=cur) { cur=$1; dT=0; dF=0; last=0 }
         t=$2+0
@@ -3295,29 +3311,30 @@ if [ "${submode:-}" = time ]; then
       print "$_\t", POSIX::strftime("%H:%M", localtime($_)), "\n" }'
   }
   att_of() {  # $1=sid -> attended seconds today (0 if none)
-    if [ -n "$fatt" ]; then awk -F'\t' -v s="$1" '$1==s{print $2; f=1} END{if(!f) print 0}' <<<"$fatt"
+    if [ -n "$fatt" ]; then LC_ALL=C awk -F'\t' -v s="$1" '$1==s{print $2; f=1} END{if(!f) print 0}' <<<"$fatt"
     else printf 0; fi
   }
   wov_of() {  # $1=sid -> watched (active ∩ attended) seconds today
-    if [ -n "$wov" ]; then awk -F'\t' -v s="$1" '$1==s{print $2; f=1} END{if(!f) print 0}' <<<"$wov"
+    if [ -n "$wov" ]; then LC_ALL=C awk -F'\t' -v s="$1" '$1==s{print $2; f=1} END{if(!f) print 0}' <<<"$wov"
     else printf 0; fi
   }
   # attended-only sessions (focus but no turns today) still get a row
-  extra=$(awk -F'\t' 'NR==FNR { if ($1!="") seen[$1]=1; next }
+  extra=$(LC_ALL=C awk -F'\t' 'NR==FNR { if ($1!="") seen[$1]=1; next }
     $1!="" && !seen[$1] { printf "%s\t0\t0\t0\t0\t0\t%d\t0\t0\t0\t0\t0\n", $1, $3 }' \
     <(printf '%s\n' "$rows") <(printf '%s\n' "$fatt"))
   [ -n "$extra" ] && rows=$(printf '%s\n%s\n' "$rows" "$extra")
   if [ "$all" = 1 ]; then
+    funion=$(union_secs "$fspans")
     printf '── session time · %s ──\n' "$daylabel"
     printf '  %-9s %6s %8s %8s %8s  %-19s %s\n' SESSION TURNS ACTIVE WATCHED ATTEND 'STATE' LAST
     # One pass over four tagged streams — attend, watched, the clock map, then
     # the rows — so a row costs no process at all. The three per-row helpers
     # this replaces (att_of, wov_of, fmt_epoch) were three forks each.
-    { awk -F'\t' 'NF>=2 { printf "A\t%s\t%s\n", $1, $2 }' <<<"$fatt"
-      awk -F'\t' 'NF>=2 { printf "W\t%s\t%s\n", $1, $2 }' <<<"$wov"
-      awk -F'\t' '$1!="" { print $7; print $12 }' <<<"$rows" | clock_map \
-        | awk -F'\t' '{ printf "C\t%s\t%s\n", $1, $2 }'
-      awk -F'\t' '$1!="" { printf "R\t%s\n", $0 }' <<<"$rows"
+    { LC_ALL=C awk -F'\t' 'NF>=2 { printf "A\t%s\t%s\n", $1, $2 }' <<<"$fatt"
+      LC_ALL=C awk -F'\t' 'NF>=2 { printf "W\t%s\t%s\n", $1, $2 }' <<<"$wov"
+      LC_ALL=C awk -F'\t' '$1!="" { print $7; print $12 }' <<<"$rows" | clock_map \
+        | LC_ALL=C awk -F'\t' '{ printf "C\t%s\t%s\n", $1, $2 }'
+      LC_ALL=C awk -F'\t' '$1!="" { printf "R\t%s\n", $0 }' <<<"$rows"
     } | awk -F'\t' -v dayend="$dayend" '
       function fmt_d(s) {
         if (s<0) s=0
@@ -3351,7 +3368,7 @@ if [ "${submode:-}" = time ]; then
     exit 0
   fi
   sid=$(resolve_sid) || { echo "session: not inside a session — use \`session time --all\`" >&2; exit 1; }
-  row=$(awk -F'\t' -v s="$sid" '$1==s' <<<"$rows")
+  row=$(LC_ALL=C awk -F'\t' -v s="$sid" '$1==s' <<<"$rows")
   if [ "$mode" = json ]; then
     # Machine-readable single-session figures, for tooling that attributes attended
     # time to a task (a task-logging tool). Zeros rather than an error when
@@ -3399,7 +3416,7 @@ if [ "${submode:-}" = time ]; then
     printf '  attended %s   (watched %s of the active time · %s reading/idle)\n' \
       "$(fmt_d "$ta")" "$(fmt_d "$tw")" "$(fmt_d "$ridle")"
   fi
-  LC_ALL=C sort -t$'\t' -k1,1n "${tlogs[@]}" | awk -F'\t' -v mid="$midnight" -v dend="$dayend" -v s="$sid" '
+  LC_ALL=C sort -t$'\t' -k1,1n "${tlogs[@]}" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" -v s="$sid" '
     $1+0>=mid && $1+0<dend && $2==s {
       if ($3=="s") pend=$1+0
       else if (($3=="e" || $3=="f") && pend) { printf "%d\t%d\n", pend, $1-pend; pend=0 }
