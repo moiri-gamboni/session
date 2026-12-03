@@ -827,6 +827,23 @@ rm -f "$DH/sessions/$SID.hold"
 report no "$(yesno has "$(render "$PH" SESSION_DATA_DIR="$DH")" 'compaction held')" \
     "hold: another session's marker says nothing about this one"
 
+# `session autocompact off` leaves <config dir>/.session-compact-off/<sid>; the
+# line says so ahead of anything else, and it outranks a hold left from before.
+rm -f "$DH/sessions/"*.hold
+report no "$(yesno has "$(render "$PH" SESSION_DATA_DIR="$DH")" 'compaction off')" "off: no marker, no segment"
+mkdir -p "$CFG/.session-compact-off"; : > "$CFG/.session-compact-off/$SID"
+off_line=$(render "$PH" SESSION_DATA_DIR="$DH")
+report yes "$(yesno has "$off_line" '⏸ compaction off│')" "off: a marker for this session shows it"
+report yes "$(yesno has "$off_line" "$MARK")" "off: ... on the line that still carries the token count"
+report 1 "$(printf '%s\n' "$off_line" | wc -l | tr -d ' ')" "off: ... and it is still one line"
+: > "$DH/sessions/$SID.hold"
+both_line=$(render "$PH" SESSION_DATA_DIR="$DH")
+report "yes no" "$(yesno has "$both_line" '⏸ compaction off│') $(yesno has "$both_line" 'compaction held')" "off: ... and wins over a hold left from before"
+rm -f "$CFG/.session-compact-off/$SID" "$DH/sessions/$SID.hold"
+: > "$CFG/.session-compact-off/22222222-2222-2222-2222-222222222222"
+report no "$(yesno has "$(render "$PH" SESSION_DATA_DIR="$DH")" 'compaction off')" "off: another session's marker says nothing about this one"
+rm -rf "$CFG/.session-compact-off"
+
 echo "--- headless runs the session started ---"
 
 # A `/code-review` run or a tasksync model run the session started ends the

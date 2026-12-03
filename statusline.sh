@@ -472,9 +472,13 @@ fi
 
 # `session --compact-gate` leaves this marker when it holds an automatic
 # compaction and PostCompact removes it. Claude Code shows nothing itself for a
-# blocked compaction, so this is where the hold stays visible.
+# blocked compaction, so this is where the hold stays visible. A session whose
+# automatic compaction was switched off (`session autocompact off`) says so
+# instead: the gate leaves no hold marker for it, and one left from before is
+# no longer the news.
 _hold_seg=""
 [ -e "$_snapdir/$_sid.hold" ] && _hold_seg="⏸ compaction held│"
+[ -e "$_cfg/.session-compact-off/$_sid" ] && _hold_seg="⏸ compaction off│"
 
 # The session's `/code-review` runs and tasksync's model runs, headless
 # (`claude -p`) and easy to miss: Claude Code shows a background shell only as
