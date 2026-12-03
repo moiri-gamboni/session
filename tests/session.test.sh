@@ -7037,6 +7037,16 @@ else
     report yes "$(dcsays "$out" compaction SESSION_CLOSE_COMPACT)" "doctor [close compaction]: ... naming the knob"
     out=$(ddoc "$WDC" SESSION_AUTO_SWITCH=off SESSION_CLOSE_COMPACT=off)
     report pending "$(dcstate "$out" compaction)" "doctor [close compaction]: the switcher being off does not turn it off, nor decide its line"
+
+    # ── the attended hold's own switch: a line only when its value is unreadable ──
+    out=$(ddoc "$WDC" SESSION_COMPACT_HOLD=sometimes); rc=$?
+    report 1 "$rc" "doctor [compaction hold]: a value that is neither attended nor off is a failure"
+    report FAIL "$(dcstate "$out" hold)" "doctor [compaction hold]: ... on a line of its own"
+    report yes "$(dcsays "$out" hold SESSION_COMPACT_HOLD)" "doctor [compaction hold]: ... naming the knob"
+    for v in off attended; do
+        out=$(ddoc "$WDC" SESSION_COMPACT_HOLD=$v); rc=$?
+        report "0 []" "$rc [$(dcstate "$out" hold)]" "doctor [compaction hold]: $v is not a failure and adds no line"
+    done
     out=$(ddoc "$WDC" PATH="$DCCL:$DCC:$DCB:$PATH")
     report pending "$(dcstate "$out" compaction)" "doctor [close compaction]: no SessionEnd entry: nothing starts it"
     report yes "$(dcsays "$out" compaction '--session-end')" "doctor [close compaction]: ... and the line says which entry"

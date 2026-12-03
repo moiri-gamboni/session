@@ -1152,6 +1152,7 @@ echo "--- hand-set knobs: the switcher's two lines and the task workspaces survi
 printf 'SESSION_AUTO_SWITCH=off\n' >> "$CWT/session.conf"
 printf 'SESSION_PRE_SWITCH_COMPACT=off\n' >> "$CWT/session.conf"
 printf 'SESSION_CLOSE_COMPACT=off\n' >> "$CWT/session.conf"
+printf 'SESSION_COMPACT_HOLD=off\n' >> "$CWT/session.conf"
 printf 'SESSION_SWITCH_NOTIFY="${SESSION_SWITCH_NOTIFY:-/tmp/notify-wt.sh}"\n' >> "$CWT/session.conf"
 printf 'SESSION_TASK_WORKSPACES="${SESSION_TASK_WORKSPACES:-/tmp/ws-a:/tmp/ws-b}"\n' >> "$CWT/session.conf"
 printf 'SESSION_PEER_CFGS="${SESSION_PEER_CFGS:-/tmp/cfg-a:/tmp/cfg-b}"\n' >> "$CWT/session.conf"
@@ -1163,6 +1164,8 @@ report "off" "$(conf_value "$CWT/session.conf" SESSION_PRE_SWITCH_COMPACT)" \
     "hand-set knobs: ... and so does the compaction ahead of a switch"
 report "off" "$(conf_value "$CWT/session.conf" SESSION_CLOSE_COMPACT)" \
     "hand-set knobs: ... and so does the compaction of a closed session"
+report "off" "$(conf_value "$CWT/session.conf" SESSION_COMPACT_HOLD)" \
+    "hand-set knobs: ... and so does the choice not to hold an attended session's compaction"
 report "/tmp/notify-wt.sh" "$(conf_value "$CWT/session.conf" SESSION_SWITCH_NOTIFY)" \
     "hand-set knobs: ... with its notify target still recorded"
 report "/tmp/ws-a:/tmp/ws-b" "$(conf_value "$CWT/session.conf" SESSION_TASK_WORKSPACES)" \

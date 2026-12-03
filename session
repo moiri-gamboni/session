@@ -2265,6 +2265,13 @@ doctor_main() {
     doc ok compaction "on · $ccnew · $SESSION_CCLOG"
   fi
 
+  # The attended hold's switch has a line only when its value cannot be read:
+  # the hooks take anything but off as attended, so the mistake would be silent.
+  case "$SESSION_COMPACT_HOLD" in
+    attended|off) ;;
+    *) doc FAIL hold "SESSION_COMPACT_HOLD is '$SESSION_COMPACT_HOLD' — it takes attended or off, and the hooks read anything else as attended" ;;
+  esac
+
   # A blank live credential. Not one of the numbered checks: it reports a state
   # the machine is in rather than how it is wired, and says nothing when the
   # machine is not in it. The condition is "proven blank" rather than "not
