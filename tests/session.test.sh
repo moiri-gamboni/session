@@ -34,6 +34,7 @@ report() {
 }
 skip() { skipped=$((skipped + 1)); printf 'skip  %s (%s)\n' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+. "$SUITE/sections.sh"
 
 TMP=$(mktemp -d)
 FH="$TMP/home"; mkdir -p "$FH"
@@ -54,13 +55,15 @@ probe() {  # probe 'snippet' [VAR=VAL ...]
         ${1+"$@"} bash "$TMP/probe"
 }
 
-echo "--- case 1: syntax and the bash-3.2 tripwire over every shipped script ---"
-
 shipped=""
 for f in "$SDIR/session" "$SDIR/statusline.sh" "$SDIR"/lib/*.sh \
          "$SDIR/install.sh" "$SDIR/uninstall.sh"; do
     [ -f "$f" ] && shipped="$shipped $f"
 done
+
+sec_case1() {
+echo "--- case 1: syntax and the bash-3.2 tripwire over every shipped script ---"
+
 report yes "$([ -n "$shipped" ] && echo yes || echo no)" "case 1: some shipped script exists to lint"
 
 for f in $shipped; do
@@ -77,7 +80,9 @@ for f in $shipped; do
     n=$(grep -cE "$TRIPWIRE" "$f")
     report 0 "$n" "case 1: no bash-4+ construct in ${f#$SDIR/} (grep -nE '$TRIPWIRE')"
 done
+}
 
+sec_case13() {
 echo "--- case 13: the shipped scripts name no host and no home ---"
 
 for f in $shipped; do
@@ -89,6 +94,7 @@ for f in $shipped; do
     n=$(grep -cE '^[^#]*\$\{?HOME\}?/' "$f")
     report 0 "$n" "case 13: no hardcoded \$HOME path in ${f#$SDIR/}"
 done
+}
 
 # ── the lib itself ───────────────────────────────────────────────────────────
 # Sourced here so the date, lock, process and prune cases can call the functions
@@ -96,7 +102,17 @@ done
 # uses probe() instead, because those are fixed at source time.
 # shellcheck source=/dev/null
 . "$LIB"
+# The account selector's pure functions, which case 20 and the next-eligible
+# cases call directly.
+# shellcheck source=/dev/null
+. "$SDIR/lib/account.sh"
 
+# Paths and values several sections read.
+D="$TMP/otherdata"
+C="$TMP/altcfg"
+PRUNE_NOW=$(date +%s)
+
+sec_lib_paths() {
 echo "--- lib acceptance: paths and defaults ---"
 
 report "$FH/.claude"                     "$(probe 'printf "%s\n" "$SESSION_CFG"')"       "defaults: SESSION_CFG under a fake HOME"
@@ -115,16 +131,16 @@ report "ok"   "$(probe 'set -u; : "$SESSION_NOW"; echo ok')" "SESSION_NOW is def
 
 # One knob moves every path under the data root — the property a machine whose
 # data lives outside the config dir rests on (the data stays put while the code moves).
-D="$TMP/otherdata"
 report "$D $D/turn-log.tsv $D/session-log.tsv $D/focus-log.tsv $D/panes $D/sessions $D/archive $D/resume-queue.tsv" \
     "$(probe 'printf "%s %s %s %s %s %s %s %s\n" "$SESSION_DATA" "$SESSION_TLOG" "$SESSION_SLOG" "$SESSION_FLOG" "$SESSION_PANEDIR" "$SESSION_SNAPDIR" "$SESSION_ARCHIVE" "$SESSION_RESUME_QUEUE"' SESSION_DATA_DIR="$D")" \
     "SESSION_DATA_DIR moves every path under the data root"
 
-C="$TMP/altcfg"
 report "$C $C/session-usage $C/accounts" \
     "$(probe 'printf "%s %s %s\n" "$SESSION_CFG" "$SESSION_DATA" "$SESSION_ACCOUNTS_DIR"' CLAUDE_CONFIG_DIR="$C")" \
     "CLAUDE_CONFIG_DIR moves the config dir, the data root and the vault"
+}
 
+sec_lib_conf() {
 echo "--- lib acceptance: session.conf ---"
 
 FCFG="$TMP/confcfg"; mkdir -p "$FCFG"
@@ -358,7 +374,9 @@ report "default" "$(probe 'session_nondefault_cfg && echo nondefault || echo def
     "session_nondefault_cfg resolves symlinks before deciding"
 report "default" "$(probe 'session_nondefault_cfg && echo nondefault || echo default')" \
     "session_nondefault_cfg is false for the default config dir"
+}
 
+sec_case11() {
 echo "--- case 11: the date layer against GNU date ---"
 
 # GNU date is the oracle, perl is the implementation. On a machine with neither
@@ -522,7 +540,9 @@ if have perl; then
 else
     skip "epoch_ms" "no perl"
 fi
+}
 
+sec_case12() {
 echo "--- case 12: lock_run ---"
 
 LOCKF="$TMP/lock"
@@ -613,7 +633,6 @@ prune_exec_fail() {  # $1=label $2=PATH
     rm -rf "$root"
 }
 
-PRUNE_NOW=$(date +%s)
 if have perl; then
     if PATH="$FULLBIN" command -v flock >/dev/null 2>&1; then
         skip "case 12 [perl]: exec failure" "flock is on the minimal PATH"
@@ -644,6 +663,8 @@ fi
 # the loser truncate the winner's file in flight and then delete it. The
 # signature of that loss is rows present in BOTH the live log and the archive,
 # which every later `session time --date` on an archived day double-counts.
+}
+sec_m1() {
 echo "--- M1: concurrent prunes ---"
 RACE_OLD=40000
 RACE_NEW=5
@@ -679,7 +700,9 @@ else
     report 0 "$anomalies" "M1: $RACE_PAIRS concurrent prune pairs leave no row in both the live log and the archive"
     rm -rf "$RD"
 fi
+}
 
+sec_lib_process() {
 echo "--- lib acceptance: the process layer ---"
 
 report "$PPID" "$(proc_ppid $$)" "proc_ppid of this shell is \$PPID"
@@ -711,7 +734,9 @@ else
 fi
 kill "$kid" 2>/dev/null
 wait "$kid" 2>/dev/null
+}
 
+sec_lib_files() {
 echo "--- lib acceptance: files ---"
 
 echo hi > "$TMP/real-file"
@@ -736,7 +761,9 @@ mkdir -p "$TMP/cdtrap/sub" "$TMP/cdreal/sub"
 : > "$TMP/cdreal/sub/file"
 report "$TMP/cdreal/sub/file" "$( cd "$TMP/cdreal" && CDPATH="$TMP/cdtrap" realpath_of sub/file )" \
     "realpath_of ignores CDPATH"
+}
 
+sec_lib_prune() {
 echo "--- lib acceptance: session_prune_daily ---"
 
 # Anchored to the real clock: the marker's mtime is a real file time, so a fake
@@ -805,6 +832,7 @@ report "0 absent" \
     "$(probe 'session_prune_daily; printf "%s %s\n" "$?" "$([ -d "$SESSION_DATA" ] && echo present || echo absent)"' SESSION_DATA_DIR="$EMPTY" SESSION_NOW="$NOW")" \
     "prune: no data root means exit 0 and nothing created"
 
+}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # The CLI itself. Every case runs `session` as a subprocess under `env -i` with a
@@ -917,6 +945,7 @@ CURLEOF
     printf '%s\n' "$d"
 }
 
+sec_case2() {
 echo "--- case 2: the seven lifecycle modes append one row each ---"
 
 if ! have jq; then
@@ -985,7 +1014,9 @@ else
     report absent "$([ -e "$NW/data" ] && echo present || echo absent)" \
         "case 3: ... and creates nothing"
 fi
+}
 
+sec_case9() {
 echo "--- case 9: identity from the environment, and cross-session lookup ---"
 
 if ! have jq; then
@@ -1013,7 +1044,9 @@ else
         CLAUDE_CODE_SESSION_ID="$UUID" timeout 30 session whoami --id 2>&1)" \
         "case 9: the CLI answers through a bindir symlink, which is how it is always reached"
 fi
+}
 
+sec_case10() {
 echo "--- case 10: guard, json and the missing-cache exits ---"
 
 if ! have jq; then
@@ -1056,18 +1089,21 @@ else
     report yes "$(printf '%s' "$out" | grep -q 'Claude usage limits' && echo yes || echo no)" \
         "case 10: ... and still prints its self-identifying line"
 fi
+}
 
+# `account` prints a table: [live] # LOGIN 5H RESET WEEK RESET FABLE AGE.
+# nolive drops the live label so every row splits the same way; acol LOGIN N
+# then prints column N of that login's row, matched on the whole login so a
+# plan never matches its own seat's row.
+nolive() { printf '%s\n' "$out" | sed 's/^  live /       /'; }
+acol() { nolive | awk -v l="$1" -v n="$2" '$2 == l { print $n }'; }
+
+sec_case14() {
 echo "--- case 14: account (vault, swap, and the macOS shape) ---"
 
 if ! have jq; then
     skip "case 14: account" "no jq"
 else
-    # `account` prints a table: [live] # LOGIN 5H RESET WEEK RESET FABLE AGE.
-    # nolive drops the live label so every row splits the same way; acol LOGIN N
-    # then prints column N of that login's row, matched on the whole login so a
-    # plan never matches its own seat's row.
-    nolive() { printf '%s\n' "$out" | sed 's/^  live /       /'; }
-    acol() { nolive | awk -v l="$1" -v n="$2" '$2 == l { print $n }'; }
     W14=$(world)
     V="$W14/vault"
     mklogin "$W14" a@example.com
@@ -1421,7 +1457,9 @@ else
     out=$( (sess "$W14b" SESSION_ACCOUNTS_DIR="$V2" -- account use 0 >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [numbers]: 0 is not a row"
 fi
+}
 
+sec_case14_fable() {
 echo "--- case 14 [fable]: the Fable weekly cap, from the usage endpoint ---"
 
 if ! have jq || ! have perl; then
@@ -1534,7 +1572,9 @@ else
     report "83%" "$(acol f@example.com 7)" \
         "case 14 [fable]: ... listing each login's cached figure"
 fi
+}
 
+sec_case15() {
 echo "--- case 15: peers, reboot and resume ---"
 
 if ! have jq; then
@@ -1659,7 +1699,9 @@ FAKETMUX
     out=$( (sess "$W15" PATH="$FT:$PATH" -- resume >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 15: resume with nothing queued exits 1"
 fi
+}
 
+sec_case16() {
 echo "--- case 16: --focus-mark ---"
 
 if ! have jq; then
@@ -1788,7 +1830,7 @@ BSDDATE
         "case 16 [attach]: a tick on that pane is credited the same way"
     kill "$ATT16" 2>/dev/null; wait "$ATT16" 2>/dev/null
 fi
-
+}
 
 # ── A fixed day, so every reader case is deterministic ───────────────────────
 # DAY0 is an exact multiple of 86400, and the harness pins TZ=UTC, so it is that
@@ -1796,6 +1838,7 @@ fi
 DAY0=1787788800
 NOON=$(( DAY0 + 43200 ))
 
+sec_case4() {
 echo "--- case 4: the turn-start row does not wait for a cache ---"
 
 if ! have jq; then
@@ -1840,7 +1883,9 @@ TTYEOF
         skip "case 4: --hook on a terminal" "no script(1) with -qec"
     fi
 fi
+}
 
+sec_case5() {
 echo "--- case 5: the hook logs the turn, ends what a prompt ends, and promotes the title ---"
 
 if ! have jq; then
@@ -1989,7 +2034,9 @@ else
         SESSION_DATA_DIR="$W5/data" bash "$NOACC/session" --hook >/dev/null 2>&1
     report 1 "$(grep -c "	s	p1	" "$W5/data/turn-log.tsv")" "case 5: ... and it needs nothing from the account library"
 fi
+}
 
+sec_case6() {
 echo "--- case 6: the time --json contract ---"
 
 if ! have jq; then
@@ -2027,7 +2074,9 @@ else
     report 1 "$rc" "case 6: with no turn log at all, time exits 1"
     report yes "$(printf '%s' "$out" | grep -q 'no turn log yet' && echo yes || echo no)" "case 6: ... saying so"
 fi
+}
 
+sec_case7() {
 echo "--- case 7: span pairing, and the attended idle cap ---"
 
 if ! have jq; then
@@ -2058,7 +2107,9 @@ else
     report 60 "$(printf '%s' "$j" | jq -r '.watched_s')" \
         "case 7: watched is the overlap of the turn spans and the focus span"
 fi
+}
 
+sec_case8() {
 echo "--- case 8: the archive floor ---"
 
 if ! have jq; then
@@ -2102,7 +2153,9 @@ else
     report 1 "$(printf '%s' "$out" | grep -cE '^    [0-9][0-9]:[0-9][0-9]  ' || true)" \
         "case 8: ... and the per-turn tail comes from the archive too, not just the live file"
 fi
+}
 
+sec_case9b() {
 echo "--- case 9 (continued): the ancestor walk ---"
 
 if ! have jq; then
@@ -2124,7 +2177,9 @@ ANCEOF
           bash "$TMP/ancestor.sh" "$BIN" "$W9b/cfg" "$W9b/data")
     report "$UUID2" "$got" "case 9: with the variable unset, the walk finds it in an ancestor's environment"
 fi
+}
 
+sec_case11b() {
 echo "--- case 11 (continued): the CLI without GNU date ---"
 
 if ! have jq; then
@@ -2167,7 +2222,54 @@ if have jq; then
 else
     skip "case 11: the no-perl refusal" "no jq"
 fi
+}
 
+# ── the parent walk, on the ps branch a mac would take ──────────────────
+# session_have_proc is the single platform decision point, so the branch is
+# forced by giving a COPY of the shipped tree a lib that answers no. The
+# code under test is the shipped file, byte for byte.
+PSTREE=$(mktemp -d "$TMP/pstree.XXXXXX")
+mkdir -p "$PSTREE/lib"
+cp "$BIN" "$PSTREE/session"
+cp "$SDIR"/lib/*.sh "$PSTREE/lib/"
+printf '\nsession_have_proc() { return 1; }\n' >> "$PSTREE/lib/common.sh"
+
+# fake ps: pid -> parent, pid -> command. The claude ancestor's `-p` sits in
+# a NON-first position, which is the whole reason proc_cmdline splits the
+# ps output into words instead of matching a substring.
+mkps() {  # mkps DIR "CMD_OF_1001" "CMD_OF_1002"
+    cat > "$1/ps" <<PSEOF
+#!/bin/sh
+args="\$*"
+pid=\${args##*-p }
+case "\$args" in
+  *ppid=*)
+case "\$pid" in 1001) echo 1002 ;; 1002) echo 1 ;; *) echo 1001 ;; esac ;;
+  *command=*)
+case "\$pid" in
+  1001) echo "$2" ;;
+  1002) echo "$3" ;;
+  *) echo "bash session --rewake-waiter" ;;
+esac ;;
+esac
+exit 0
+PSEOF
+    chmod +x "$1/ps"
+}
+
+psess() {  # psess WORLD PSDIR [VAR=VAL...] -- args
+    local w=$1 d=$2; shift 2
+    local e=""
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do e="$e $1"; shift; done
+    [ "${1:-}" = -- ] && shift
+    env -i PATH="$d:$PATH" HOME="$FH" TZ=UTC \
+        CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
+        CLAUDE_CODE_SESSION_ID="$UUID" $e timeout 60 bash "$PSTREE/session" "$@"
+}
+
+REW=$(printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$UUID")
+
+sec_case17() {
 echo "--- case 17: the auto-resume waiter ---"
 
 if ! have jq; then
@@ -2176,7 +2278,6 @@ else
     W17=$(world); mklogin "$W17" me@example.com
     # The waiter arms on a StopFailure alone; the same command spawned from a
     # prompt (REWUPS) is what installs made before that entry was retired still run.
-    REW=$(printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$UUID")
     REWUPS=$(printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit"}' "$UUID")
 
     # The waiter fails closed when it cannot find a claude ancestor, so a test
@@ -2285,48 +2386,6 @@ ASCEOF
         "case 17: ... which still wakes on the 5h reset"
     rm -f "$W17/data/fable.me@example.com.json"
 
-    # ── the parent walk, on the ps branch a mac would take ──────────────────
-    # session_have_proc is the single platform decision point, so the branch is
-    # forced by giving a COPY of the shipped tree a lib that answers no. The
-    # code under test is the shipped file, byte for byte.
-    PSTREE=$(mktemp -d "$TMP/pstree.XXXXXX")
-    mkdir -p "$PSTREE/lib"
-    cp "$BIN" "$PSTREE/session"
-    cp "$SDIR"/lib/*.sh "$PSTREE/lib/"
-    printf '\nsession_have_proc() { return 1; }\n' >> "$PSTREE/lib/common.sh"
-
-    # fake ps: pid -> parent, pid -> command. The claude ancestor's `-p` sits in
-    # a NON-first position, which is the whole reason proc_cmdline splits the
-    # ps output into words instead of matching a substring.
-    mkps() {  # mkps DIR "CMD_OF_1001" "CMD_OF_1002"
-        cat > "$1/ps" <<PSEOF
-#!/bin/sh
-args="\$*"
-pid=\${args##*-p }
-case "\$args" in
-  *ppid=*)
-    case "\$pid" in 1001) echo 1002 ;; 1002) echo 1 ;; *) echo 1001 ;; esac ;;
-  *command=*)
-    case "\$pid" in
-      1001) echo "$2" ;;
-      1002) echo "$3" ;;
-      *) echo "bash session --rewake-waiter" ;;
-    esac ;;
-esac
-exit 0
-PSEOF
-        chmod +x "$1/ps"
-    }
-    psess() {  # psess WORLD PSDIR [VAR=VAL...] -- args
-        local w=$1 d=$2; shift 2
-        local e=""
-        while [ $# -gt 0 ] && [ "$1" != -- ]; do e="$e $1"; shift; done
-        [ "${1:-}" = -- ] && shift
-        env -i PATH="$d:$PATH" HOME="$FH" TZ=UTC \
-            CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
-            CLAUDE_CODE_SESSION_ID="$UUID" $e timeout 60 bash "$PSTREE/session" "$@"
-    }
-
     NOWI=$(date +%s)
     mkcache "$W17" me@example.com 95 10 $(( NOWI + 3600 )) $(( NOWI + 36000 ))
     PSD=$(mktemp -d "$TMP/psd.XXXXXX")
@@ -2380,7 +2439,9 @@ PSEOF
         skip "case 17: login switch mid-wait" "no inotifywait (the poll fallback would take 15s a turn)"
     fi
 fi
+}
 
+sec_case18() {
 echo "--- case 18: the promoted title is bounded ---"
 
 if ! have jq; then
@@ -2431,7 +2492,9 @@ else
     out=$(printf '%s' "$HOOKIN18" | sess "$W18" -- --hook 2>/dev/null)
     report "" "$out" "case 18: a session with a named source is left alone (no envelope at all)"
 fi
+}
 
+sec_case12b() {
 echo "--- case 12 (continued): --session-end prunes once a day ---"
 
 if ! have jq; then
@@ -2454,31 +2517,35 @@ else
     report yes "$(awk -F'\t' '$3=="x"' "$W12/data/turn-log.tsv" | grep -q . && echo yes || echo no)" \
         "case 12: ... after logging its own session-end row"
 fi
+}
 
 
+B19=$(mktemp -d "$TMP/b19.XXXXXX"); ln -sf "$BIN" "$B19/session"
+CW=$(mktemp -d "$TMP/cw19.XXXXXX")          # a cwd carrying no project settings
+
+# doctor19 WORLD CWD [VAR=VAL ...] — the cwd matters: a project settings
+# file there overrides the user's statusLine, which is check 6's whole point.
+doctor19() {
+    local w=$1 c=$2; shift 2
+    local e=""
+    while [ $# -gt 0 ]; do e="$e $1"; shift; done
+    ( cd "$c" && env -i PATH="$B19:$PATH" HOME="$FH" TZ=UTC \
+        CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
+        CLAUDE_CODE_SESSION_ID="$UUID" $e timeout 60 bash "$BIN" doctor 2>&1 )
+}
+
+dstate() {  # dstate OUTPUT LABEL -> the state on that check's line
+    printf '%s' "$1" | awk -v l="$2" '
+        { s=$1; $1=""; sub(/^ +/, "")
+          if (index($0, l) == 1) { print s; exit } }'
+}
+
+sec_case19() {
 echo "--- case 19: session doctor ---"
 
 if ! have jq; then
     skip "case 19: doctor" "no jq"
 else
-    B19=$(mktemp -d "$TMP/b19.XXXXXX"); ln -sf "$BIN" "$B19/session"
-    CW=$(mktemp -d "$TMP/cw19.XXXXXX")          # a cwd carrying no project settings
-
-    # doctor19 WORLD CWD [VAR=VAL ...] — the cwd matters: a project settings
-    # file there overrides the user's statusLine, which is check 6's whole point.
-    doctor19() {
-        local w=$1 c=$2; shift 2
-        local e=""
-        while [ $# -gt 0 ]; do e="$e $1"; shift; done
-        ( cd "$c" && env -i PATH="$B19:$PATH" HOME="$FH" TZ=UTC \
-            CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
-            CLAUDE_CODE_SESSION_ID="$UUID" $e timeout 60 bash "$BIN" doctor 2>&1 )
-    }
-    dstate() {  # dstate OUTPUT LABEL -> the state on that check's line
-        printf '%s' "$1" | awk -v l="$2" '
-            { s=$1; $1=""; sub(/^ +/, "")
-              if (index($0, l) == 1) { print s; exit } }'
-    }
 
     # ── everything wired ─────────────────────────────────────────────────────
     W19=$(world); mklogin "$W19" me@example.com; chmod 700 "$W19/data"
@@ -2607,7 +2674,9 @@ fi
 # what the wrong answer looked like, because every one of them was silent: the
 # CLI kept exit 0 and printed a plausible number.
 # ═══════════════════════════════════════════════════════════════════════════════
+}
 
+sec_f1() {
 echo "--- F1: --date yesterday is one day, not two ---"
 
 if ! have jq; then
@@ -2638,7 +2707,9 @@ else
         "$(sess "$WF1" SESSION_NOW=$NOON -- time --date "$(fmt_epoch $(( DAY0 - 30 * 86400 )) %F)" --json | jq -r '.day')" \
         "F1: ... and a distant day names itself rather than \"today\""
 fi
+}
 
+sec_f2() {
 echo "--- F2: the attended basis follows the data that was read ---"
 
 if ! have jq; then
@@ -2694,7 +2765,9 @@ else
     report "$(printf '%s' "$j" | jq -r '.active_s')" "$(printf '%s' "$j" | jq -r '.attended_s')" \
         "F2: ... and attended falls back to the active time"
 fi
+}
 
+sec_f3() {
 echo "--- F3: a focus row without a timestamp is never written, and never hides the archive ---"
 
 if ! have jq; then
@@ -2733,7 +2806,9 @@ FAKETMUX3
     report 660 "$(sess "$WF3b" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
         "F3: a blank first line does not convince log_srcs that the live file covers the day"
 fi
+}
 
+sec_f4() {
 echo "--- F4: the doctor does not blame the turn log for someone else's failure ---"
 
 if ! have jq; then
@@ -2752,7 +2827,9 @@ else
         "F4: ... and the doctor does not claim there is no turn log over a populated one"
     report ok "$(dstate "$out" 'turn log')" "F4: ... which the turn-log check on the same run calls ok"
 fi
+}
 
+sec_f5() {
 echo "--- F5: a config file nothing can parse is a failure, not an absence ---"
 
 if ! have jq; then
@@ -2800,7 +2877,9 @@ else
     report no "$(printf '%s' "$out" | grep -qE '^  FAIL +session.conf' && echo yes || echo no)" \
         "F5: ... and a well-formed one is not (the control)"
 fi
+}
 
+sec_doctor_conf() {
 echo "--- doctor conf line: the doctor can say that session.conf was ignored, not absent ---"
 
 if ! have jq; then
@@ -2842,7 +2921,9 @@ else
             "doctor conf line: ... without blaming contents nobody could read"
     fi
 fi
+}
 
+sec_s6() {
 echo "--- S6: hooks without a statusline is a supported install, not a fault ---"
 
 if ! have jq; then
@@ -2864,7 +2945,9 @@ else
     report 1 "$rc" "S6: with our statusLine configured and still no cache, that is a FAIL"
     report FAIL "$(dstate "$out" cache)" "S6: ... on the cache line"
 fi
+}
 
+sec_f6() {
 echo "--- F6: a large argv does not invert the waiter's ancestor checks ---"
 
 if ! have jq; then
@@ -2875,6 +2958,7 @@ else
     # SIGPIPE once the write exceeds the pipe buffer (65536 here) and returns
     # 141 — which reads as "no claude ancestor", and the fail-closed rule then
     # never arms the waiter for the life of the session.
+    W17=$(world); mklogin "$W17" me@example.com
     BIGARG=$(awk 'BEGIN{ s=""; for (i=0;i<20000;i++) s = s "yyyyyyyyyy"; print s }')
     PSD6=$(mktemp -d "$TMP/psd6.XXXXXX")
     NOWI=$(date +%s)
@@ -2904,7 +2988,9 @@ else
     report 2 "$rc" "F6: a -p inside another word does not disarm the waiter (the control)"
     rm -f "$W17/data/sessions/$UUID.rewaiter"
 fi
+}
 
+sec_f7() {
 echo "--- F7: resume --scan does not offer a transcript it could not stat ---"
 
 if ! have jq; then
@@ -2947,7 +3033,9 @@ STATEOF
     report yes "$(printf '%s' "$out" | grep -m1 'would reopen' | grep -q "${S7A%%-*}" && echo yes || echo no)" \
         "F7: ... newest first"
 fi
+}
 
+sec_s2() {
 echo "--- S2: reboot and resume answer -h without tmux ---"
 
 if ! have jq; then
@@ -2974,7 +3062,9 @@ else
     report no "$(printf '%s' "$out" | grep -q 'live in it' && echo yes || echo no)" \
         "S2: ... and no longer claiming the sessions live in tmux"
 fi
+}
 
+sec_s3() {
 echo "--- S3: the producers write no shell errors to a hook's stderr ---"
 
 if ! have jq; then
@@ -2988,7 +3078,9 @@ else
     report 0  "$rc"  "S3: --hook with no data root exits 0"
     report "" "$err" "S3: ... and writes nothing to stderr (it runs on every prompt)"
 fi
+}
 
+sec_l1_1() {
 echo "--- L1-1: one error path for an unresolvable day ---"
 
 if ! have jq; then
@@ -3045,7 +3137,9 @@ else
     report 60 "$(sess "$WT1" SESSION_NOW=$NOON -- time --date "$(fmt_epoch "$DAY0" %F)" --json | jq -r '.active_s')" \
         "date refusal: ... while a real YYYY-MM-DD still reports (the control)"
 fi
+}
 
+sec_l1_2() {
 echo "--- L1-2: the doctor does not attribute a provenance it cannot know ---"
 
 if ! have jq; then
@@ -3073,7 +3167,9 @@ else
     report no "$(printf '%s' "$out" | grep -q 'also sets' && echo yes || echo no)" \
         "L1-2: ... and no candidate is invented"
 fi
+}
 
+sec_prologue_cdpath() {
 echo "--- prologue: CDPATH and a symlink loop ---"
 
 # The walk runs before anything else in the file, so a wrong answer here picks
@@ -3105,6 +3201,7 @@ out=$( (timeout 20 bash "$CHAIN/loop" whoami --id >/dev/null) 2>&1 ); rc=$?
 report yes "$([ "$rc" != 124 ] && echo yes || echo no)" \
     "prologue: a path that cannot be opened fails fast rather than spinning"
 
+}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Coverage the port shipped without: tiers that are documented and touched by
@@ -3121,6 +3218,7 @@ slog_row() {  # TS SID COST FIVE_PCT WK_PCT FIVE_RESET WK_RESET APIMS LOGIN
     printf '\t%s\n' "$9"
 }
 
+sec_cov_wait() {
 echo "--- cov: --wait ---"
 
 if ! have jq; then
@@ -3151,7 +3249,9 @@ else
     report yes "$(printf '%s' "$out" | grep -q 'cannot wait' && echo yes || echo no)" \
         "cov: ... saying so"
 fi
+}
 
+sec_cov_usage() {
 echo "--- cov: usage attribution ---"
 
 if ! have jq; then
@@ -3207,7 +3307,9 @@ else
     report "0 true" "$rc $(printf '%s' "$j" | jq -r '.five_hour.tracked_total_usd == 0')" \
         "cov: a log holding only other logins' rows tracks nothing for this one, and says so with exit 0"
 fi
+}
 
+sec_cov_usage2() {
 echo "--- cov: usage attribution with two processes on one session id ---"
 
 if ! have jq; then
@@ -3246,7 +3348,9 @@ else
     report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_usd == 2')" \
         "cov: ... rows without a clock still sum as one stream"
 fi
+}
 
+sec_cov_time_all() {
 echo "--- cov: time --all, --spans, and the rows nothing read back ---"
 
 if ! have jq; then
@@ -3291,7 +3395,9 @@ else
     report yes "$(printf '%s' "$out" | grep -q '^  33333333 ' && echo yes || echo no)" \
         "cov: an attended-only session still gets a row"
 fi
+}
 
+sec_cov_interrupted() {
 echo "--- cov: an interrupted turn is credited to its last evidence ---"
 
 if ! have jq; then
@@ -3322,7 +3428,9 @@ else
     report 0 "$(sess "$WCG" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
         "cov: ... and a flat one is not (the control)"
 fi
+}
 
+sec_cov_lookup() {
 echo "--- cov: the cross-session lookup's transcript fallback ---"
 
 if ! have jq; then
@@ -3390,7 +3498,9 @@ else
     report 0 "$(sess "$WCE" -- id 'anything' 2>&1 >/dev/null | grep -c 'building the title index')" \
         "cov: ... and the next query does not rebuild it"
 fi
+}
 
+sec_cov_shared_projects() {
 echo "--- cov: two config dirs sharing one transcript store through a symlinked projects ---"
 
 if ! have jq; then
@@ -3438,7 +3548,9 @@ else
                     | grep -c "would reopen  ${LPC%%-*}" || true)" \
         "title_index_through_linked_projects: resume --scan offers a transcript found through the link"
 fi
+}
 
+sec_cov_file() {
 echo "--- cov: --file, a malformed guard spec, and --compact over a real cache ---"
 
 if ! have jq; then
@@ -3480,7 +3592,9 @@ else
         "cov: ... and the account tag, since this config dir is not the primary one"
     report 1 "$(printf '%s' "$out" | grep -c . )" "cov: ... on exactly one line"
 fi
+}
 
+sec_warn_thr() {
 echo "--- warn-thr: the waiter's 90% is a constant, and a USAGE_WARN_PCT left behind is ignored ---"
 
 if ! have jq; then
@@ -3538,7 +3652,9 @@ WTEOF
     report "0 yes" "$rc $(printf '%s' "$out" | grep -q '5h 95% used' && echo yes || echo no)" \
         "warn-thr: --compact prints its line whatever USAGE_WARN_PCT holds"
 fi
+}
 
+sec_guard_scope() {
 echo "--- guard-scope: a malformed guard spec stops only the paths that read it ---"
 
 if ! have jq; then
@@ -3603,7 +3719,9 @@ GSEOF
     out=$( (sess "$WGN" FIVE_GUARD=lienar -- --compact) 2>&1 ); rc=$?
     report "0 no" "$rc $(printf '%s' "$out" | grep -q 'invalid' && echo yes || echo no)" "guard-scope: ... and --compact, which reads no spec, still answers"
 fi
+}
 
+sec_case14_swap() {
 echo "--- case 14 [swap]: the credential swap is confirmed against the file it wrote ---"
 
 if ! have jq; then
@@ -3735,7 +3853,9 @@ FAILEOF
     report no "$([ -e "$W14s/cfg/.session-login-switch" ] && echo yes || echo no)" \
         "case 14 [swap]: none of the refused or unobserved swaps above left a switch marker"
 fi
+}
 
+sec_case14_locks() {
 echo "--- case 14 [locks]: the swap holds Claude Code's credential locks ---"
 
 if ! have jq || ! have perl; then
@@ -3910,23 +4030,26 @@ LKTEOF
             "case 14 [locks]: ... which installs the credential"
     fi
 fi
+}
 
+# Recorded five times in two months: .credentials.json holds a complete
+# claudeAiOauth object — every key present, every type right — whose
+# accessToken is "". The autosave vaulted it over the last working copy of
+# that login, it went live, and nothing on the box could authenticate for
+# 10.5 hours. Both recorded shapes are here: expiresAt 0, and expiresAt
+# absent, both with the refresh token blanked alongside. The keys are the
+# seven Claude Code writes, in the order it writes them.
+blank() {  # WORLD EXPIRES_FRAGMENT — the live credential, token blank
+    printf '{"claudeAiOauth":{"accessToken":"","refreshToken":"",%s"refreshTokenExpiresAt":0,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default"},"mcpOAuth":{"granola":"keep-me"}}\n' \
+        "$2" > "$1/cfg/.credentials.json"
+}
+
+sec_case14_blank() {
 echo "--- case 14 [blank credential]: an empty accessToken is never vaulted ---"
 
 if ! have jq; then
     skip "case 14 [blank credential]" "no jq"
 else
-    # Recorded five times in two months: .credentials.json holds a complete
-    # claudeAiOauth object — every key present, every type right — whose
-    # accessToken is "". The autosave vaulted it over the last working copy of
-    # that login, it went live, and nothing on the box could authenticate for
-    # 10.5 hours. Both recorded shapes are here: expiresAt 0, and expiresAt
-    # absent, both with the refresh token blanked alongside. The keys are the
-    # seven Claude Code writes, in the order it writes them.
-    blank() {  # WORLD EXPIRES_FRAGMENT — the live credential, token blank
-        printf '{"claudeAiOauth":{"accessToken":"","refreshToken":"",%s"refreshTokenExpiresAt":0,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default"},"mcpOAuth":{"granola":"keep-me"}}\n' \
-            "$2" > "$1/cfg/.credentials.json"
-    }
     WBC=$(world); VBC="$WBC/vault"; VFBC="$VBC/a@example.com.json"
     mklogin "$WBC" a@example.com
     printf '{"claudeAiOauth":{"accessToken":"tok-good","refreshToken":"rt-a","expiresAt":1,"refreshTokenExpiresAt":0,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default"},"mcpOAuth":{"granola":"keep-me"}}\n' \
@@ -4022,7 +4145,9 @@ else
     report no "$(printf '%s' "$out" | grep -q 'last working copy' && echo yes || echo no)" \
         "case 14 [blank]: ... and is not called a working copy"
 fi
+}
 
+sec_case14_order() {
 echo "--- case 14 [vault order]: an older login is never saved over a newer one ---"
 
 if ! have jq; then
@@ -4132,7 +4257,9 @@ else
     report tok-b-new "$(jq -r '.claudeAiOauth.accessToken' "$VVS/b@example.com.json")" \
         "case 14 [vault order]: ... and keeping the newer copy of the login it left"
 fi
+}
 
+sec_case14_expiry() {
 echo "--- case 14 [expiry]: a sign-in's end is announced before it arrives ---"
 
 # `refreshTokenExpiresAt` is a fixed end that renewal does not move; past it
@@ -4195,14 +4322,14 @@ else
     xrun $(( XN + 44 * 3600 )) --notify >/dev/null; xwait 3
     report 3 "$(grep -c . "$XNOTE")" "case 14 [expiry]: a new sign-in end is warned about again"
 fi
+}
 
+sec_case20() {
 echo "--- case 20: the pure selector ---"
 
 # Pure functions: no files, no clock, no network, nothing read from a global.
-# So the case sources lib/account.sh directly and drives every predicate from
-# literals — no world, no vault, no curl stub, no subprocess `session`.
-# shellcheck source=/dev/null
-. "$SDIR/lib/account.sh"
+# So the case drives every predicate from literals (lib/account.sh, sourced
+# above) — no world, no vault, no curl stub, no subprocess `session`.
 
 # ── acct_num: the cell vocabulary, asserted by value ────────────────────────
 # `~0%` is the one that must be checked by value rather than "an integer or
@@ -4361,7 +4488,9 @@ report aaa "$(printf 'aaa\tfrozen\t10\t10\t10\nbbb\tprobe\t10\t10\t98\n' | acct_
     "case 20: ... a Fable figure at 98 is tier 1, below a clean login even a frozen one"
 report bbb "$(printf 'aaa\tprobe\t10\t99\t10\nbbb\tfrozen\t10\t10\t98\n' | acct_rank 98:99:98)" \
     "case 20: ... and tier 1 stands above tier 0, a probed one included"
+}
 
+sec_wake_target() {
 echo "--- wake-target: a spent Fable window is what the waiter sleeps to ---"
 
 if ! have jq; then
@@ -4527,7 +4656,9 @@ FBAEOF
     report 1 "$(fbticks)" \
         "wake-target: ... having slept to the 5h reset and not to the Fable one four thousand seconds out"
 fi
+}
 
+sec_switch_log() {
 echo "--- switch-log: the audit row, its readers, and the blank-credential refusal ---"
 
 # The writer resolves its path per call, so these drive it in a subshell with
@@ -4748,7 +4879,9 @@ else
     report 1 "$(grep -c . "$ALNOTE" 2>/dev/null || true)" \
         "switch-log [refusal]: an outage a silent row opened is still announced, once"
 fi
+}
 
+sec_case14_probe() {
 echo "--- case 14 [probe]: the status-aware usage probe ---"
 
 if ! have jq; then
@@ -4912,7 +5045,64 @@ PSTATUS
     report "" "$(cd "$PD" && ls -a | grep '^\.probe\.')" \
         "case 14 [probe]: ... and the fan-out's temp directory is gone once the parent has read it"
 fi
+}
 
+DNOW=1790000000
+DEXP=$(( DNOW + 3600 ))
+DI1='2099-01-01T00:00:00+00:00'; DE1=4070908800
+DI2='2099-01-02T00:00:00+00:00'; DE2=4070995200
+DI3='2099-01-03T00:00:00+00:00'; DE3=4071081600
+DCLOCK=$DNOW
+DNOTIFY=""
+
+dvent() {  # WORLD LOGIN TOKEN [EXPIRES_MS] — a vault entry the screening accepts
+    printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"%s","expiresAt":%s}}\n' \
+        "$2" "$2" "$2" "$3" "${4:-${DEXP}000}" > "$1/vault/$2.json"
+}
+dlive() {  # WORLD LOGIN TOKEN — the identity and the credential actually serving requests
+    mklogin "$1" "$2"
+    printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000},"mcpOAuth":{"granola":"keep-me"}}\n' \
+        "$3" "$DEXP" > "$1/cfg/.credentials.json"
+}
+dbody() {  # STUB TOKEN FIVE WEEK FABLE [5h_ISO] [week_ISO] [fable_ISO]
+    printf '{"limits":[{"kind":"session","percent":%s,"resets_at":"%s"},{"kind":"weekly_all","percent":%s,"resets_at":"%s"},{"kind":"weekly_scoped","percent":%s,"resets_at":"%s","scope":{"model":{"display_name":"Fable"}}}]}\n' \
+        "$3" "${6:-$DI1}" "$4" "${7:-$DI1}" "$5" "${8:-$DI1}" > "$1/body.$2"
+}
+dworld() {  # -> a world with a vault directory beside its config dir and data root
+    local w; w=$(world); mkdir -p "$w/vault"; printf '%s\n' "$w"
+}
+dauto() {  # WORLD STUB [args...] — one decision, stderr folded in
+    local w="$1" c="$2"; shift 2
+    sess "$w" PATH="$c:$PATH" SESSION_ACCOUNTS_DIR="$w/vault" \
+        SESSION_NOW="$DCLOCK" SESSION_SWITCH_NOTIFY="$DNOTIFY" -- account auto "$@" 2>&1
+}
+dkv() {  # KEY OUTPUT -> the value of one k=v line
+    printf '%s\n' "$2" | awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); exit }'
+}
+ddet() {  # KEY LOGFILE [ROW] -> one key out of that row's detail bag
+    awk -F'\t' -v k="$1" -v r="${3:-1}" 'NR == r {
+        n = split($8, kv, ";")
+        for (i = 1; i <= n; i++)
+            if (index(kv[i], k "=") == 1) print substr(kv[i], length(k) + 2)
+    }' "$2"
+}
+dasked() {  # STUB TOKEN... -> how many of those tokens reached the endpoint
+    local d="$1" t n=0; shift
+    for t in "$@"; do [ -e "$d/asked.$t" ] && n=$(( n + 1 )); done
+    printf '%s\n' "$n"
+}
+dwait() {  # FILE LINES — the notify seam fires in the background, so poll for it
+    # `grep -c` prints its count AND exits 1 on zero matches, so a trailing
+    # `|| echo 0` appends a second line to the count rather than supplying a
+    # missing one, and the comparison is handed "0\n0" instead of 0.
+    local n=0 have
+    while have=$(grep -c . "$1" 2>/dev/null); [ "${have:-0}" -lt "$2" ] && [ "$n" -lt 25 ]; do
+        sleep 0.2 2>/dev/null || sleep 1
+        n=$(( n + 1 ))
+    done
+}
+
+sec_decide() {
 echo "--- decide: session account auto ---"
 
 if ! have jq || ! have perl; then
@@ -4923,60 +5113,6 @@ else
     # token. The clock is pinned with SESSION_NOW because the cooldown and the
     # probation window are the two things this verb decides on before it decides
     # anything else.
-    DNOW=1790000000
-    DEXP=$(( DNOW + 3600 ))
-    DI1='2099-01-01T00:00:00+00:00'; DE1=4070908800
-    DI2='2099-01-02T00:00:00+00:00'; DE2=4070995200
-    DI3='2099-01-03T00:00:00+00:00'; DE3=4071081600
-    DCLOCK=$DNOW
-    DNOTIFY=""
-
-    dvent() {  # WORLD LOGIN TOKEN [EXPIRES_MS] — a vault entry the screening accepts
-        printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"%s","expiresAt":%s}}\n' \
-            "$2" "$2" "$2" "$3" "${4:-${DEXP}000}" > "$1/vault/$2.json"
-    }
-    dlive() {  # WORLD LOGIN TOKEN — the identity and the credential actually serving requests
-        mklogin "$1" "$2"
-        printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000},"mcpOAuth":{"granola":"keep-me"}}\n' \
-            "$3" "$DEXP" > "$1/cfg/.credentials.json"
-    }
-    dbody() {  # STUB TOKEN FIVE WEEK FABLE [5h_ISO] [week_ISO] [fable_ISO]
-        printf '{"limits":[{"kind":"session","percent":%s,"resets_at":"%s"},{"kind":"weekly_all","percent":%s,"resets_at":"%s"},{"kind":"weekly_scoped","percent":%s,"resets_at":"%s","scope":{"model":{"display_name":"Fable"}}}]}\n' \
-            "$3" "${6:-$DI1}" "$4" "${7:-$DI1}" "$5" "${8:-$DI1}" > "$1/body.$2"
-    }
-    dworld() {  # -> a world with a vault directory beside its config dir and data root
-        local w; w=$(world); mkdir -p "$w/vault"; printf '%s\n' "$w"
-    }
-    dauto() {  # WORLD STUB [args...] — one decision, stderr folded in
-        local w="$1" c="$2"; shift 2
-        sess "$w" PATH="$c:$PATH" SESSION_ACCOUNTS_DIR="$w/vault" \
-            SESSION_NOW="$DCLOCK" SESSION_SWITCH_NOTIFY="$DNOTIFY" -- account auto "$@" 2>&1
-    }
-    dkv() {  # KEY OUTPUT -> the value of one k=v line
-        printf '%s\n' "$2" | awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); exit }'
-    }
-    ddet() {  # KEY LOGFILE [ROW] -> one key out of that row's detail bag
-        awk -F'\t' -v k="$1" -v r="${3:-1}" 'NR == r {
-            n = split($8, kv, ";")
-            for (i = 1; i <= n; i++)
-                if (index(kv[i], k "=") == 1) print substr(kv[i], length(k) + 2)
-        }' "$2"
-    }
-    dasked() {  # STUB TOKEN... -> how many of those tokens reached the endpoint
-        local d="$1" t n=0; shift
-        for t in "$@"; do [ -e "$d/asked.$t" ] && n=$(( n + 1 )); done
-        printf '%s\n' "$n"
-    }
-    dwait() {  # FILE LINES — the notify seam fires in the background, so poll for it
-        # `grep -c` prints its count AND exits 1 on zero matches, so a trailing
-        # `|| echo 0` appends a second line to the count rather than supplying a
-        # missing one, and the comparison is handed "0\n0" instead of 0.
-        local n=0 have
-        while have=$(grep -c . "$1" 2>/dev/null); [ "${have:-0}" -lt "$2" ] && [ "$n" -lt 25 ]; do
-            sleep 0.2 2>/dev/null || sleep 1
-            n=$(( n + 1 ))
-        done
-    }
 
     # ── a cap death on a login that serves nothing moves the box ──────────────
     WD1=$(dworld); CD1=$(curlstub); DLOG1="$WD1/data/switch-log.tsv"
@@ -6228,7 +6364,9 @@ DFAILEOF
     report absent "$([ -e "$MK" ] && echo present || echo absent)" \
         "switch-soon: an ask for a login that is no longer live writes no marker"
 fi
+}
 
+sec_arm() {
 echo "--- arm: a cap death decides before the waiter sleeps ---"
 
 if ! have jq || ! have perl; then
@@ -6913,7 +7051,9 @@ ATURNEOF
         skip "arm: the tier a waiter reads off the audit row" "no inotifywait"
     fi
 fi
+}
 
+sec_doctor_switcher() {
 echo "--- doctor: the switcher and the vault's own identities ---"
 
 if ! have jq; then
@@ -7172,7 +7312,9 @@ else
     report 0 "$rc" "doctor: a USAGE_WARN_PCT that is not a number is not a failure"
     report "" "$(dcstate "$out" 'warn pct')" "doctor: ... and has no line of its own"
 fi
+}
 
+sec_swap_save() {
 echo "--- swap-save: the blank-credential refusal inside a locked decision ---"
 
 # The 2026-09-15 shape met by the DECISION rather than by the statusline: the
@@ -7289,7 +7431,9 @@ else
             "swap-save [perl]: ... and leaves the lock free behind it"
     fi
 fi
+}
 
+sec_wake_channel() {
 echo "--- wake-channel: on the rewake entry, only the wake-up itself may speak ---"
 
 # `--rewake-waiter` is an asyncRewake hook: exiting 2 with text on stderr
@@ -7393,7 +7537,9 @@ WCEOF
             "wake-channel: ... with jq's complaint about the cache kept off it"
     fi
 fi
+}
 
+sec_lock_open() {
 echo "--- lock-open: an unopenable lock file is not a busy lock ---"
 
 # A backend has to separate "somebody holds this lock" from "this lock file
@@ -7468,7 +7614,9 @@ else
     fi
 fi
 rm -f "$LKO"
+}
 
+sec_mis_filed() {
 echo "--- mis-filed: a vault entry holding the live credential is not a switch target ---"
 
 # The statusline's unlocked autosave can land inside the swap's two-file window
@@ -7608,7 +7756,9 @@ else
     report 'switch a@example.com' "$(dkv ev "$out") $(dkv to "$out")" \
         "same seat: ... while the same account in another organisation still is"
 fi
+}
 
+sec_cooldown_refuse() {
 echo "--- cooldown-refuse: a blank-credential refusal is not a decision to wait behind ---"
 
 # The cooldown is measured against the newest row THIS VERB wrote. A refusal is
@@ -7635,7 +7785,9 @@ else
     report tok-b "$(jq -r '.claudeAiOauth.accessToken' "$WCR/cfg/.credentials.json")" \
         "cooldown-refuse: ... so the box reaches the login that can serve it"
 fi
+}
 
+sec_blank_live() {
 echo "--- blank-live: an empty live access token serves nothing, whatever the cache says ---"
 
 # The 2026-09-29 outage: Claude Code could not renew the live login and left an
@@ -7668,7 +7820,9 @@ else
     report 'credential blank' "$(sed -n 's/^reason=//p' "$WBL/cfg/.session-login-switch")" \
         "blank-live: ... and the switch marker gives the blank token as the reason"
 fi
+}
 
+sec_ended_entry() {
 echo "--- ended-entry: a vault entry whose sign-in has ended is never a candidate ---"
 
 # Claude Code renews an expired access token with the refresh token, but the
@@ -7706,7 +7860,9 @@ else
     report 'switch b@example.com' "$(dkv ev "$out") $(dkv to "$out")" \
         "ended-entry: an entry whose access token expired but whose refresh token has not is still a candidate"
 fi
+}
 
+sec_next_eligible() {
 echo "--- next-eligible: a candidate's Fable reset promotes it only above a Fable-only live login ---"
 
 # Rows are `login TAB blocks TAB 5h_reset TAB week_reset TAB fable_reset TAB
@@ -7722,8 +7878,10 @@ report 5000 "$(printf 'x\t5h,fable\t1000\t0\t5000\tgood\n' | _acct_next_eligible
     "next-eligible: ... while over a Fable-only live login the candidate's Fable window has to clear too"
 report - "$(printf 'x\t5h,fable\t1000\t0\t5000\tgood\n' | _acct_next_eligible 2)" \
     "next-eligible: ... and nothing stands above tier 2, so no reset promotes anything"
+}
 
 
+sec_case27() {
 echo "--- case 27: --compact-gate holds an auto compaction for an attended session ---"
 
 # PreCompact fires before every API request once the context passes the
@@ -8057,7 +8215,9 @@ FAKETMUX27
     report block "$(gate27 SESSION_COMPACT_HOLD=attended | jq -r '.decision')" "case 27 [conf]: ... and the environment beats it"
     rm -f "$W27/cfg/session.conf"
 fi
+}
 
+sec_case28() {
 echo "--- case 28: --post-tool-batch stops an attended turn before it reaches the compaction ceiling ---"
 
 # Claude Code runs PostToolBatch after every batch of tool calls, before the
@@ -8244,8 +8404,10 @@ FAKEJQ28
     reset28; mk28 960000; mkdir -p "$W28/cfg/.session-compact-off"; : > "$W28/cfg/.session-compact-off/$UUID2"
     report false "$(ptb28 "$(batch28 12000)" | jq -r '.continue')" "case 28 [off]: another session's marker says nothing about this one"
 fi
+}
 
 
+sec_case29() {
 echo "--- case 29: reading the last request out of a transcript ---"
 
 if ! have jq; then
@@ -8316,7 +8478,9 @@ else
     cc29 '[{"path":["system",1],"value":{"type":"ephemeral","ttl":"1h"}},{"path":["messages",1],"value":{"type":"ephemeral"}}]' > "$CL29/t.jsonl"
     report "1794900590 450000 claude-fable-5-2 0 5m" "$(last29)" "case 29 [lifetime]: one marker short of an hour makes it 5m"
 fi
+}
 
+sec_case30() {
 echo "--- case 30: a session closed holding a large context is compacted in the background ---"
 
 if ! have jq || ! have perl; then
@@ -8715,7 +8879,9 @@ STUB30
         "case 30 [guard]: all eleven entries leave the turn log, the session state and the output alone under the guard"
     report 9 "$(lines30 "$GC/data/turn-log.tsv")" "case 30 [guard]: ... where the same calls without it write nine rows (the control)"
 fi
+}
 
+sec_case31() {
 echo "--- case 31: account lists the other config dirs' logins, for reading only ---"
 
 if ! have jq || ! have perl; then
@@ -8793,7 +8959,9 @@ else
     report no "$([ -e "$CA31/asked.tok-p" ] && echo yes || echo no)" \
         "case 31: ... and does not ask the usage endpoint about it"
 fi
+}
 
+sec_case32() {
 echo "--- case 32: --focus-mark web counts a page's time as the session's attended time ---"
 
 if ! have jq; then
@@ -8903,7 +9071,9 @@ else
     sess "$W32e" PATH="$(minipath perl)" -- --focus-mark web in web-1 "$UUID" >/dev/null 2>&1; rc=$?
     report "1 0" "$rc $(grep -c . "$W32e/data/focus-log.tsv" || true)" "case 32: without perl to stamp the row, exit 1 and no row"
 fi
+}
 
+sec_case33() {
 echo "--- case 33: attended time is one person's timeline across every client ---"
 
 if ! have jq; then
@@ -9089,7 +9259,9 @@ else
     report "0:00:00 0:00:20" "$(printf '%s\n' "$out" | awk '$1==d2 {a=$3} $1=="total" {b=$2} END {print a, b}' d2="$d2")" \
         "case 33 [range]: the per-day table prints an empty day as zero and totals the days"
 fi
+}
 
+sec_case34() {
 echo "--- case 34: session autocompact switches automatic compaction off for one session ---"
 
 # The marker is an empty file, <config dir>/.session-compact-off/<session id>,
@@ -9215,6 +9387,9 @@ if have perl && [ -d /proc/self ]; then
 else
     skip "case 34 [sid]: outside any session" "no perl or /proc"
 fi
+}
+
+run_sections
 
 echo
 echo "$pass passed, $fail failed, $skipped skipped"
