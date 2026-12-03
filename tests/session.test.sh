@@ -7756,8 +7756,10 @@ FAKETMUX27
     PAYLOADSUB27=$(printf '{"session_id":"%s","transcript_path":"%s","cwd":"/w","prompt_id":"p1","agent_id":"aea1bc459afca0fd2","agent_type":"general-purpose","hook_event_name":"PreCompact","trigger":"auto","custom_instructions":null}' "$UUID" "$TR27")
 
     # A transcript whose last request carried TOTAL tokens of context, then a
-    # tool result of TAIL bytes that no request has measured yet. The row shapes
-    # are the captured ones, trimmed: a real assistant row with its usage.
+    # tool result whose message is TAIL bytes that no request has measured yet.
+    # The row shapes are the captured ones, trimmed: a real assistant row with
+    # its usage, and a tool result stored twice, in the message and again in
+    # toolUseResult, where the request carries only the message.
     mk27() {  # TOTAL [TAIL_BYTES]
         local total=$1 tail=${2:-0}
         printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"go"}}\n' > "$TR27"
@@ -7765,9 +7767,26 @@ FAKETMUX27
             message:{model:"claude-opus-5-5",role:"assistant",content:[{type:"text",text:"ok"}],
               usage:{input_tokens:10,cache_creation_input_tokens:1000,cache_read_input_tokens:($t-1510),output_tokens:500}}}' >> "$TR27"
         if [ "$tail" -gt 0 ]; then
-            jq -cn --argjson n "$tail" '{type:"user",isSidechain:false,message:{role:"user",
-                content:[{type:"tool_result",tool_use_id:"t1",content:("x" * ($n - 120))}]}}' >> "$TR27"
+            jq -cn --argjson n "$tail" '
+                def row($c): {type:"user",isSidechain:false,
+                    message:{role:"user",content:[{type:"tool_result",tool_use_id:"t1",content:$c}]},
+                    toolUseResult:{stdout:$c}};
+                (row("").message | tojson | utf8bytelength) as $o
+                | row("x" * ($n - $o))' >> "$TR27"
         fi
+    }
+    # The same, but the tool result is IMAGES screenshots of DATA base64 bytes
+    # each, and TEXT bytes of text, stored as Claude Code stores a screenshot: a
+    # content list in the message and the same list again in toolUseResult.
+    img27() {  # TOTAL IMAGES DATA [TEXT]
+        local total=$1 n=$2 data=$3 text=${4:-0}
+        mk27 "$total"
+        jq -cn --argjson n "$n" --argjson d "$data" --argjson t "$text" '
+            ([range($n) | {type:"image",source:{type:"base64",media_type:"image/jpeg",data:("A" * $d)}}]
+             + (if $t > 0 then [{type:"text",text:("x" * $t)}] else [] end)) as $c
+            | {type:"user",isSidechain:false,
+               message:{role:"user",content:[{type:"tool_result",tool_use_id:"t1",content:$c}]},
+               toolUseResult:$c}' >> "$TR27"
     }
     # ctx27 TOKENS WINDOW CEILING: what the status line publishes
     ctx27() { printf '%s %s %s\n' "$1" "$2" "$3" > "$W27/data/sessions/$UUID.ctx"; }
@@ -7957,8 +7976,10 @@ FAKETMUX27
     report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: ... 3,000 short of that, to compact slightly early rather than late"
     reset27; off27; mk27 963999; ctx27 963999 1000000 367000
     report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and one token further down it is still held, with no row"
-    reset27; off27; mk27 940000 74000; ctx27 940000 1000000 367000
-    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a tool result since the last request counts at three bytes a token"
+    reset27; off27; mk27 940000 72000; ctx27 940000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a tool result since the last request counts at three bytes a token: 24,000 of them tip it"
+    reset27; off27; mk27 940000 71999; ctx27 940000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and a byte fewer does not, though its copy in toolUseResult would"
     reset27; off27; mk27 940000 6000; ctx27 940000 1000000 367000
     report block "$(gate27 | jq -r '.decision')" "case 27 [full]: ... a small one does not tip it"
     reset27; off27; mk27 500000; ctx27 500000 1000000 367000
@@ -7967,6 +7988,24 @@ FAKETMUX27
     report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a published figure far behind the transcript does not hold the session"
     reset27; off27; mk27 900000 400000; ctx27 900000 1000000 367000
     report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: ... nor does one large tool result since the last request"
+    # A screenshot is a few thousand tokens whatever its size, and its base64 is
+    # stored twice in the row.
+    reset27; off27; img27 700000 1 420000; ctx27 700000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: a 420 KB screenshot since the last request does not fill a window at 700,000"
+    reset27; off27; img27 800000 1 270000; ctx27 800000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... nor does a 270 KB one at 800,000"
+    reset27; off27; img27 959500 1 100; ctx27 959500 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a screenshot counts 5,000 tokens however small it is"
+    reset27; off27; img27 958500 1 100; ctx27 958500 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and no more"
+    reset27; off27; img27 949500 3 100; ctx27 949500 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: each screenshot in a result counts"
+    reset27; off27; img27 949500 2 100; ctx27 949500 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and one fewer leaves it held"
+    reset27; off27; img27 910000 1 200000 150000; ctx27 910000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: the text beside a screenshot counts as text, which passes the full point"
+    reset27; off27; img27 910000 1 200000; ctx27 910000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and the screenshot alone does not"
     reset27; off27; mk27 200000; ctx27 990000 1000000 367000
     report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: the transcript, not the published figure, says where the context is"
     reset27; off27; mk27 164000; ctx27 164000 200000 150000

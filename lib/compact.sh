@@ -69,11 +69,19 @@ compact_attended() {
 
 # What the last request carried, from the end of a transcript: "TOKENS BYTES"
 # (input, cache and output tokens of the last request; the bytes of the user and
-# attachment rows after it). Prints nothing when the last 1 MB holds no request. Rows may be partial at the cut, hence the catch; the
-# synthetic refusal row carries zero usage and must not reset the count. Only
-# user rows and attachments become messages: the transcript also stores a copy
-# of the system prompt and tools (a prompt_snapshot attachment, up to 111 KB)
-# that the request carries from its cache.
+# attachment rows after it). Prints nothing when the last 1 MB holds no request.
+# Rows may be partial at the cut, hence the catch; the synthetic refusal row
+# carries zero usage and must not reset the count. Only user rows and
+# attachments become messages: the transcript also stores a copy of the system
+# prompt and tools (a prompt_snapshot attachment, up to 111 KB) that the request
+# carries from its cache. A row is measured by the message or attachment alone:
+# a tool result is stored again beside it (toolUseResult), which the request
+# does not carry. An image is base64 whose size says little about its cost (a
+# few thousand tokens whatever its pixels), so each is charged 15,000 bytes,
+# 5,000 tokens at the three bytes a token the gate reads the figure at, in place
+# of its data (only rows that hold one are rebuilt: the gate runs under a 2 s
+# hook timeout, and a tail can hold ten thousand small rows). Only the gate reads
+# BYTES.
 compact_context() {  # TRANSCRIPT
   [ -r "$1" ] || return 0
   tail -c 1000000 "$1" | jq -Rsr '
@@ -89,7 +97,12 @@ compact_context() {  # TRANSCRIPT
           elif ($r | type) == "object"
                and ($r.type == "user"
                     or ($r.type == "attachment" and $r.attachment.type != "prompt_snapshot"))
-          then .b += ($l | utf8bytelength)
+          then ($r.message // $r.attachment) as $m
+               | ([$m | .. | objects | select(.type == "image")] | length) as $n
+               | (if $n == 0 then $m
+                  else $m | walk(if type == "object" and .type == "image" then {type} else . end)
+                  end) as $kept
+               | .b += (($kept | tojson | utf8bytelength) + $n * 15000)
           else . end)
     | select(.u != null and .u > 0) | "\(.u) \(.b)"'
 }
