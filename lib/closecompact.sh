@@ -173,6 +173,7 @@ cc_wait() {  # SID TRANSCRIPT CWD LOGIN — the login the box was on at the clos
 cc_refusal() {
   local l c p age m
   [ "${SESSION_CLOSE_COMPACT:-on}" = on ] || { echo "switched off"; return; }
+  [ -e "$SESSION_CFG/.session-compact-off/$sid" ] && { echo "automatic compaction off for this session"; return; }
   [ -r "$tp" ] || { echo "transcript gone"; return; }
   read -r l _ _ c _ <<<"$(compact_last_request "$tp")"
   [ "${l:-}" = "$last0" ] || { echo "further work since the close"; return; }

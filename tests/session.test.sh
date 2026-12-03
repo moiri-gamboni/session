@@ -8422,6 +8422,19 @@ STUB30
     report "skipped	switched off" "$(row30 "$W30")" "case 30 [off]: turned off while the waiter slept, it does nothing, and says so"
     report 0 "$(calls30 "$W30")" "case 30 [off]: ... and claude is not run"
 
+    # A session whose automatic compaction was switched off (`session autocompact off`) is not compacted after its close either.
+    W30=$(w30 450000 0); mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID"
+    close30 "$W30" other >/dev/null; wait30 "$W30" 1
+    report "skipped	automatic compaction off for this session" "$(row30 "$W30")" "case 30 [session off]: a session switched off is left alone, and the row says why"
+    report 0 "$(calls30 "$W30")" "case 30 [session off]: ... and claude is not run"
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID"
+    wait30 "$W30" 1
+    report "skipped	automatic compaction off for this session" "$(row30 "$W30")" "case 30 [session off]: ... also when it is switched off while the waiter sleeps"
+    W30=$(w30 450000 0); mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID2"
+    close30 "$W30" other >/dev/null; wait30 "$W30" 1
+    report "compacted	-" "$(row30 "$W30")" "case 30 [session off]: another session's marker does not stop it"
+
     W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
     jq -cn --argjson p "$$" --arg s "$UUID" '{pid:$p,sessionId:$s,kind:"interactive",entrypoint:"cli"}' > "$W30/cfg/sessions/$$.json"
     wait30 "$W30" 1
