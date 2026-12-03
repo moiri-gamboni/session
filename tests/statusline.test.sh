@@ -889,7 +889,10 @@ report no "$(yesno has "$(render "$PH" SESSION_DATA_DIR="$DH")" 'compaction off'
 rm -rf "$CFG/.session-compact-off"
 }
 
-sec_runs() {
+# Alone: its stand-in runs are `claude -p` processes below whatever claude
+# started this suite, and every render another section makes under that same
+# claude would list them at the end of its line.
+serial_runs() {
 echo "--- headless runs the session started ---"
 
 # A `/code-review` run or a tasksync model run the session started ends the
