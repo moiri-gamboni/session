@@ -8678,6 +8678,113 @@ else
     report "1 0" "$rc $(grep -c . "$W32e/data/focus-log.tsv" || true)" "case 32: without perl to stamp the row, exit 1 and no row"
 fi
 
+echo "--- case 33: session autocompact switches automatic compaction off for one session ---"
+
+# The marker is an empty file, <config dir>/.session-compact-off/<session id>,
+# which the PreCompact gate, the close compaction, the status line and the
+# plugin's compaction ahead of a switch each look for.
+W33=$(world)
+M33="$W33/cfg/.session-compact-off"
+rows33() { grep -c . "$W33/data/turn-log.tsv" || true; }
+
+: > "$W33/data/turn-log.tsv"
+out=$(sess "$W33" -- autocompact 2>&1); rc=$?
+report "0 absent" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [state]: bare, it only reports, and writes nothing"
+report yes "$(case "$out" in *'is on for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [state]: ... that automatic compaction is on"
+report 0 "$(rows33)" "case 33 [state]: ... and logs nothing"
+
+: > "$W33/data/turn-log.tsv"
+out=$(sess "$W33" -- autocompact off 2>"$W33/err"); rc=$?
+report "0 present" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [off]: off exits 0 and writes the marker, named by the session id"
+report 0 "$(wc -c < "$M33/$UUID" | tr -d ' ')" "case 33 [off]: ... an empty file"
+report "off for this session only" "$(printf '%s' "$out" | grep -o 'off for this session only')" "case 33 [off]: ... saying what is now true"
+for w in 'Claude Code' 'login switch' 'after a close' '/compact' "rewind menu" 'context window' 'session autocompact on'; do
+    report yes "$(case "$out" in *"$w"*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... naming '$w'"
+done
+report yes "$(case "$out" in *'compacted automatically'*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... and that a full window is still compacted"
+report "h	off	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... and logs one h row, detail off, prompt id -"
+report "$UUID 6 1" "$(awk -F'\t' 'END{print $2, NF, NR}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... for this session, in six columns"
+report "700" "$(stat -c %a "$M33" 2>/dev/null || stat -f %Lp "$M33")" "case 33 [off]: ... in a folder only this user reads"
+out=$(sess "$W33" -- autocompact 2>&1)
+report yes "$(case "$out" in *'is off for this session'*'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 33 [state]: bare after off says it is off, and how to turn it on"
+report "1" "$(rows33)" "case 33 [state]: ... without another row"
+sess "$W33" -- autocompact off >/dev/null 2>&1; rc=$?
+report "0 present" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [off]: off twice is fine"
+
+# Another session's marker is its own.
+sess "$W33" -- autocompact off --sid "$UUID2" >/dev/null 2>&1
+report "present present" "$([ -e "$M33/$UUID2" ] && echo present || echo absent) $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [sid]: --sid names another session's marker"
+report "$UUID2" "$(awk -F'\t' 'END{print $2}' "$W33/data/turn-log.tsv")" "case 33 [sid]: ... and its row"
+out=$(sess "$W33" CLAUDE_CODE_SESSION_ID=a0000000-0000-0000-0000-000000000003 -- autocompact --sid "$UUID2" 2>&1)
+report yes "$(case "$out" in *'is off for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: --sid beats the environment's session, in either argument order"
+
+: > "$W33/data/turn-log.tsv"
+out=$(sess "$W33" -- autocompact on 2>&1); rc=$?
+report "0 absent" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [on]: on exits 0 and removes the marker"
+report yes "$(case "$out" in *'on for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [on]: ... saying so"
+report "h	on	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-log.tsv")" "case 33 [on]: ... with an h row, detail on"
+report present "$([ -e "$M33/$UUID2" ] && echo present || echo absent)" "case 33 [on]: ... leaving another session's marker"
+sess "$W33" -- autocompact on >/dev/null 2>&1; rc=$?
+report 0 "$rc" "case 33 [on]: on with no marker is fine"
+
+# Without a data root the row cannot be written, and the switch still is.
+W33b=$(world); rm -rf "$W33b/data"
+sess "$W33b" -- autocompact off >/dev/null 2>&1; rc=$?
+report "0 present absent" "$rc $([ -e "$W33b/cfg/.session-compact-off/$UUID" ] && echo present || echo absent) $([ -e "$W33b/data" ] && echo present || echo absent)" "case 33 [off]: with no data root the marker is written and no root is made for a row"
+
+# The PreCompact entry is what makes it hold anything.
+if have jq; then
+    W33c=$(world)
+    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: with no settings.json there is nothing to warn about"
+    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true","timeout":2}]}]}}\n' > "$W33c/cfg/settings.json"
+    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: with the PreCompact --compact-gate entry wired, none"
+    printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash /x/session --turn-end || true"}]}]}}\n' > "$W33c/cfg/settings.json"
+    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
+    report "0 present" "$rc $([ -e "$W33c/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 33 [warn]: without the entry it still switches off and exits 0"
+    report yes "$(grep -q 'PreCompact' "$W33c/err" && grep -q -- '--compact-gate' "$W33c/err" && echo yes || echo no)" "case 33 [warn]: ... and says on stderr that no PreCompact --compact-gate entry is wired"
+    rm -f "$W33c/err"; printf 'not json' > "$W33c/cfg/settings.json"
+    sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
+    report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: a settings.json that cannot be read says nothing"
+    printf '{"hooks":{"Stop":[]}}\n' > "$W33c/cfg/settings.json"
+    out=$(sess "$W33c" -- autocompact on 2>&1 >/dev/null)
+    report "" "$out" "case 33 [warn]: turning it on warns of nothing"
+fi
+
+# What is not a session, or not a command.
+bad33() {  # LABEL ARGS...
+    local label=$1; shift
+    out=$(sess "$W33" -- autocompact "$@" 2>&1 >/dev/null); rc=$?
+    report "2 yes" "$rc $(case "$out" in *'Usage: session autocompact'*) echo yes ;; *) echo no ;; esac)" "case 33 [usage]: $label exits 2 with the usage"
+}
+bad33 "an unknown word" sometimes
+bad33 "a second state" off on
+bad33 "--sid with no id" off --sid
+bad33 "an unknown option" off --force
+ls "$M33" > "$W33/before"
+for id in "../x" "a/b" "a b" "x;y" ""; do
+    out=$(sess "$W33" -- autocompact off --sid "$id" 2>&1 >/dev/null); rc=$?
+    report "2 yes" "$rc $(case "$out" in *"not a session id"*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: '$id' is refused as a session id"
+done
+report "$(cat "$W33/before")" "$(ls "$M33")" "case 33 [sid]: ... and nothing is written for it"
+report 0 "$(sess "$W33" -- autocompact -h >/dev/null 2>&1; echo $?)" "case 33 [usage]: -h exits 0"
+
+# With no session id to be had (nothing in the environment, and no Claude Code
+# among the ancestors, which a detached process has not), it says so.
+if have perl && [ -d /proc/self ]; then
+    W33d=$(world)
+    rm -f "$W33d/out" "$W33d/rc"
+    perl -e 'use POSIX; defined(my $p = fork) or exit 1; exit if $p; POSIX::setsid(); exec @ARGV' \
+        env -i PATH="$PATH" HOME="$FH" CLAUDE_CONFIG_DIR="$W33d/cfg" SESSION_DATA_DIR="$W33d/data" \
+        bash -c 'bash "$0" autocompact off >"$1/out" 2>&1 </dev/null; echo $? > "$1/rc"' "$BIN" "$W33d"
+    i=0; while [ ! -s "$W33d/rc" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$(( i + 1 )); done
+    report "1 yes absent" "$(cat "$W33d/rc") $(grep -q 'not inside a Claude Code session' "$W33d/out" && echo yes || echo no) $([ -d "$W33d/cfg/.session-compact-off" ] && echo present || echo absent)" \
+        "case 33 [sid]: outside any session, it says so, exits 1 and writes nothing"
+else
+    skip "case 33 [sid]: outside any session" "no perl or /proc"
+fi
+
 echo
 echo "$pass passed, $fail failed, $skipped skipped"
 [ "$fail" -eq 0 ]

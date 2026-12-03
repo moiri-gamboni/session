@@ -25,6 +25,9 @@
 #                     lookup, both directions (snapshots first, then the
 #                     transcript store: by file name for an id, through the
 #                     title index for a title)
+#   session autocompact [off|on] [--sid ID]  switch automatic compaction off (or
+#                     back on) for one session: a marker file the compaction
+#                     hooks look for; bare, say which it is
 #   session peers [--json]  live sessions on this box: cross-session address
 #                     (ListAgents name / SendMessage `to:`) ↔ session id +
 #                     title + git branch, with messaging-socket reachability
@@ -515,6 +518,69 @@ whoami_main() {
   exit 0
 }
 [ "${1:-}" = whoami ] && { shift; whoami_main "$@"; }
+
+# ── Automatic compaction, for one session (`session autocompact`) ────────────
+# Claude Code has no switch for one session: its /config and /autocompact write
+# user settings, which every session reads. So the switch is a file the hooks
+# look for, one empty file per session in <config dir>/.session-compact-off/.
+# It sits in the config dir, not the data root, because the plugin's hooks
+# module reads only the config dir. It is named for the session id, so it
+# outlives the process (a resume, a reboot) and only `on` removes it.
+# What looks for it: the PreCompact gate (--compact-gate), the compaction ahead
+# of a login switch (hooks/compact-before-switch.ts), the one after a close
+# (lib/closecompact.sh), the PostToolBatch stop and the status line.
+autocompact_usage() {
+  cat <<'EOF'
+Usage: session autocompact [off | on] [--sid ID]
+  (no word)  say whether automatic compaction is off for this session
+  off        switch it off for this session only
+  on         switch it back on
+  --sid ID   act on that session instead of the one running this
+EOF
+}
+autocompact_main() {
+  local want="" sid="" named=0 dir marker
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      off|on)    [ -z "$want" ] || { autocompact_usage >&2; exit 2; }; want=$1 ;;
+      --sid)     [ $# -ge 2 ] || { autocompact_usage >&2; exit 2; }; sid=$2; named=1; shift ;;
+      -h|--help) autocompact_usage; exit 0 ;;
+      *)         autocompact_usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  if [ "$named" = 0 ] && ! sid=$(resolve_sid); then
+    echo "session autocompact: not inside a Claude Code session (CLAUDE_CODE_SESSION_ID unset); name one with --sid ID" >&2
+    exit 1
+  fi
+  case "$sid" in ''|*[!0-9A-Za-z-]*) echo "session autocompact: '$sid' is not a session id" >&2; exit 2 ;; esac
+  dir="$SESSION_CFG/.session-compact-off"; marker="$dir/$sid"
+  case "$want" in
+    off)
+      mkdir -p "$dir" && : > "$marker" || { echo "session autocompact: cannot write $marker" >&2; exit 1; }
+      echo "automatic compaction is off for this session only (Claude Code's own at its threshold and when idle, the one ahead of a login switch, the one after a close): the conversation grows until the model's context window is full, and is compacted automatically there."
+      echo "/compact and the rewind menu's summaries still work. \`session autocompact on\` turns it back on."
+      # Without the PreCompact entry Claude Code's own compaction runs as usual.
+      if [ -r "$SESSION_CFG/settings.json" ]; then
+        jq -e '[.hooks.PreCompact[]?.hooks[]? | select((.command? // "") | test("--compact-gate"))] | length > 0' \
+          "$SESSION_CFG/settings.json" >/dev/null 2>&1
+        [ $? -eq 1 ] && echo "session autocompact: warning: $SESSION_CFG/settings.json has no PreCompact hook running --compact-gate, so Claude Code's own automatic compaction is not held (install.sh adds the entry)" >&2
+      fi ;;
+    on)
+      rm -f "$marker"
+      echo "automatic compaction is on for this session." ;;
+    *)
+      if [ -e "$marker" ]; then
+        echo "automatic compaction is off for this session (\`session autocompact on\` turns it back on)."
+      else
+        echo "automatic compaction is on for this session (\`session autocompact off\` switches it off)."
+      fi
+      exit 0 ;;
+  esac
+  [ -d "$SESSION_DATA" ] && printf '%s\t%s\th\t-\t%s\t-\n' "$(now_epoch)" "$sid" "$want" >> "$tlog"
+  exit 0
+}
+[ "${1:-}" = autocompact ] && { shift; autocompact_main "$@"; }
 
 # ── Cross-session lookup (`session name <id>` ↔ `session id <query>`) ────────
 # whoami only reports the INVOKING session; these resolve any other one, both
@@ -2587,6 +2653,19 @@ Reboot survival (tmux only; `session reboot -h`, `session resume -h`):
   session resume [--scan [H]]      reopen the snapshotted sessions, one tmux
                                    window each; --scan takes every session with
                                    transcript activity in the last H hours instead
+
+Automatic compaction, for one session (README "Switching automatic compaction
+off for one session"):
+  session autocompact              whether it is off for this session
+  session autocompact off          switch it off for this session only: Claude
+                                   Code's own (at its threshold and when idle),
+                                   the one ahead of a login switch and the one
+                                   after a close. The context may grow to the
+                                   model's window, and is compacted there; /compact
+                                   works throughout. Holds only with the PreCompact
+                                   --compact-gate entry wired (install.sh does)
+  session autocompact on           switch it back on
+  session autocompact ... --sid ID act on that session instead
 
 Usage attribution (who is burning the shared 5h/weekly caps):
   session usage [ID]               one session's counted $ burn + estimated share
