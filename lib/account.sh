@@ -498,7 +498,8 @@ acct_probe_all() {  # vault paths on stdin -> login TAB state TAB five TAB … p
 #            one-row-per-decision rule.
 #   trigger  cap | auth | usage | manual
 #   figures  `login=5h/wk/fb` joined by `;`, `*` marking a probe-fresh figure
-#   detail   a `k=v;` bag over sid= http= tier= next_eligible= scoped= notify=.
+#   detail   a `k=v;` bag over sid= http= tier= next_eligible= scoped= notify=
+#            and excl= (the logins a `--exclude` named).
 #            There is no `recov=`: the waiter's own sleep target already is the
 #            recovery time.
 #
@@ -720,14 +721,35 @@ _acct_past_cooldown() {  # NOW LIVE TRIGGER
   [ "$lastsw" -gt 0 ] && [ $(( now - lastsw )) -lt "$ACCT_PROBATION_S" ]
 }
 
-# The six k=v lines every outcome prints, in one place so no arm can invent a
-# key or drop one: two later consumers read this output rather than the log.
+# The k=v lines every outcome prints, in one place so no arm can invent a key or
+# drop one: two later consumers read this output rather than the log.
+#
+# The last, live=, is the login the box is on once the decision is over: the
+# target after a switch, otherwise the login the decision found. It is left out
+# where that login is not known rather than written as a placeholder a reader
+# could mistake for a name: a refusal that read nothing, a login whose identity
+# cannot be read (session_login_read's `unknown`), and a swap whose
+# post-condition failed, after which the identity file already names a login
+# the credential file does not hold.
 _acct_say() {  # EV FROM TO REASON TIER NEXT_ELIGIBLE
+  local live="${2:--}"
+  [ "$1" = switch ] && live=$3
+  [ "$4" = swap-not-observed ] && live=-
   printf 'ev=%s\nfrom=%s\nto=%s\nreason=%s\ntier=%s\nnext_eligible_at=%s\n' \
     "$1" "${2:--}" "${3:--}" "$4" "${5:--}" "${6:--}"
+  case "$live" in -|unknown) ;; *) printf 'live=%s\n' "$live" ;; esac
 }
 _acct_out_val() {  # KEY OUTPUT -> the value of that k=v line
   printf '%s\n' "$2" | awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); exit }'
+}
+# Whether LOGIN is one of the names after it: the whole name and nothing else,
+# so a seat (`<email>+<org slug>`) and the plan on the same email never stand
+# for each other.
+_acct_listed() {  # LOGIN NAME...
+  local login="$1" n
+  shift
+  for n in "$@"; do [ "$n" = "$login" ] && return 0; done
+  return 1
 }
 
 # One window figure as the audit log spells it: a dash for a figure nothing
@@ -749,12 +771,13 @@ _acct_switch_msg() {  # FROM TO TIER
 # Why the box left the live login, in the words a running session shows beside
 # the switch (the marker's reason= line, acct_swap in `session`): the credential
 # the endpoint refused or that holds no token, else the windows it had spent.
-_acct_switch_why() {  # LIVESTATE LIVEBLOCKS
+_acct_switch_why() {  # LIVESTATE LIVEBLOCKS LIVE_EXCLUDED
   local w="$2"
   case "$1" in
     dead)  printf 'credential rejected'; return ;;
     blank) printf 'credential blank'; return ;;
   esac
+  [ "$3" = 1 ] && { printf 'login excluded'; return; }
   w=${w//week/weekly}; w=${w//fable/Fable}; w=${w//,/, }
   case "$w" in *,*) printf '%s limits' "$w" ;; *) printf '%s limit' "$w" ;; esac
 }
@@ -791,12 +814,16 @@ _acct_next_eligible() {  # LIVETIER  (candidate rows on stdin) -> an epoch, or -
   printf '%s\n' "$best"
 }
 
-# The decision itself, already under the lock.
-_acct_decide() {  # TRIGGER SID DRY ASSUME
+# The decision itself, already under the lock. The logins after the four
+# arguments are ones the caller will not have the box on: never a target, and
+# when one is live, one to leave (below).
+_acct_decide() {  # TRIGGER SID DRY ASSUME [EXCLUDED_LOGIN...]
   local trigger="$1" sid="$2" dry="$3" assume="$4"
+  shift 4
   local thr cfg live now probeout n=0 vf name fresh star fg
   local state f5 wk fb r5 rw rf sc blocks ctier
   local livestate='-' livetier=2 liveblocks='-' scoped='-'
+  local liveexcl=0 gateblocks gatetier moved=climbed nomove=no-candidate exdetail=""
   local rankrows="" cinfo="" candmap="" figures="" table=""
   local winner="" winvf="" wblocks wintier to='-' tier ev reason nexteli='-'
   local notify fired detail tab=$'\t' nl=$'\n'
@@ -816,6 +843,13 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
   live=$(acct_live_login)
   [ "$(acct_paths | grep -c . || true)" -ge 2 ] || {
     _acct_say refuse "$live" - too-few-logins - -; return 4; }
+  # A login the caller excludes is one to leave even where nothing stands higher
+  # (no ladder to climb: any login with room will do), and the cooldown, which
+  # bounds decisions nobody asked for, does not hold that.
+  if _acct_listed "$live" "$@"; then
+    liveexcl=1; moved=left-excluded; nomove='live-excluded-no-room'
+  fi
+  [ $# -gt 0 ] && exdetail=";excl=$(IFS=,; printf '%s' "$*")"
 
   # ── no state, no switch ──
   # Re-checked inside the lock, because this is the process that swaps: a root
@@ -826,13 +860,13 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
   # ── the cooldown, box-wide ──
   # An assume-spent ask is no decision: it is held by none and starts none.
   now=$(now_epoch)
-  if [ "$assume" != 1 ] && ! _acct_past_cooldown "$now" "$live" "$trigger"; then
+  if [ "$assume" != 1 ] && [ "$liveexcl" != 1 ] && ! _acct_past_cooldown "$now" "$live" "$trigger"; then
     ev=hold
     # A usage trigger held here leaves no row: nothing died, and the status
     # line asks again on the next fresh figure, so a row per ask would only
     # bury the decisions.
     if [ "$dry" = 1 ]; then ev='dry-run'
-    elif [ "$trigger" != usage ]; then acct_log hold "$live" - "$trigger" cooldown - "sid=$sid"; fi
+    elif [ "$trigger" != usage ]; then acct_log hold "$live" - "$trigger" cooldown - "sid=$sid$exdetail"; fi
     _acct_say "$ev" "$live" - cooldown - -
     return 3
   fi
@@ -845,6 +879,7 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
     # credential already in place buys nothing, and probing it would ask the
     # endpoint twice under one identity.
     { [ -n "$name" ] && [ "$name" != "$live" ]; } || continue
+    _acct_listed "$name" "$@" && continue
     acct_entry_ok "$vf" "$cfg/.credentials.json" || continue
     candmap="$candmap$name$tab$vf$nl"
   done < <(acct_paths)
@@ -924,6 +959,11 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
   done <<<"$probeout"
 
   # ── the live login's tier, then the best thing standing above it ──
+  # An excluded live login serves nothing as far as this decision goes, whatever
+  # it still has, so any candidate with room stands above it.
+  gateblocks=$liveblocks
+  [ "$liveexcl" = 1 ] && gateblocks='5h,week,fable'
+  gatetier=$(acct_tier "$gateblocks")
   # Rank first and admit once: the winner carries the highest tier of any row,
   # so if it is inadmissible no candidate is.
   winner=$(printf '%s' "$rankrows" | acct_rank "$thr")
@@ -933,7 +973,7 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
     # still serves every model it served, Fable included. A move onto a login
     # without Fable would stop every Fable session with nothing telling it to
     # change model, so that move waits for the cap death, whose wake-up says so.
-    if acct_admissible "$wblocks" "$liveblocks" \
+    if acct_admissible "$wblocks" "$gateblocks" \
        && { [ "$trigger" != usage ] || [ "$(acct_tier "$wblocks")" = 2 ]; }; then
       to=$winner
       wintier=$(acct_tier "$wblocks")
@@ -941,20 +981,20 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
     fi
   fi
 
-  if [ "$livestate" = good ] && [ "$livetier" = 2 ]; then
+  if [ "$livestate" = good ] && [ "$gatetier" = 2 ]; then
     # Verified clean on every window: the death was transient and moving buys
     # nothing. Only a 200 says this — an unreadable login does not.
     ev=hold; reason='live-clean'; tier=$livetier; to='-'
   elif [ "$to" = '-' ]; then
-    ev=hold; reason='no-candidate'; tier=$livetier
-    nexteli=$(printf '%s' "$cinfo" | _acct_next_eligible "$livetier")
+    ev=hold; reason=$nomove; tier=$livetier
+    nexteli=$(printf '%s' "$cinfo" | _acct_next_eligible "$gatetier")
   elif [ "$dry" = 1 ]; then
-    ev=hold; reason=climbed; tier=$wintier
+    ev=hold; reason=$moved; tier=$wintier
   else
     tier=$wintier
-    acct_swap "$winvf" "$live" "$(_acct_switch_why "$livestate" "$liveblocks")"
+    acct_swap "$winvf" "$live" "$(_acct_switch_why "$livestate" "$liveblocks" "$liveexcl")"
     case $? in
-      0) ev=switch; reason=climbed ;;
+      0) ev=switch; reason=$moved ;;
       1) ev=fail; reason='swap-write-failed'; tier=$livetier ;;
       # The identity file already names the incoming login here while the
       # credential that landed is somebody else's, so nothing downstream may
@@ -985,6 +1025,7 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
     switch) detail="$detail;notify=$fired" ;;
     hold)   detail="$detail;next_eligible=$nexteli" ;;
   esac
+  detail="$detail$exdetail"
   [ "$dry" = 1 ] || acct_log "$ev" "$live" "$to" "$trigger" "$reason" "$figures" "$detail"
   [ "$dry" = 1 ] && printf '%s' "$table"
   _acct_say "$ev" "$live" "$to" "$reason" "$tier" "$nexteli"
@@ -995,12 +1036,23 @@ _acct_decide() {  # TRIGGER SID DRY ASSUME
   esac
 }
 
-acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--dry-run [--assume-spent]]
+acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--exclude LOGIN]... [--dry-run [--assume-spent]]
   local trigger=manual sid=- dry=0 assume=0 locked=0 dryflag="" out rc notify msg
+  local excl exfwd
+  excl=(); exfwd=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --trigger) shift; trigger="${1:-}" ;;
       --sid)     shift; sid="${1:-}" ;;
+      # What is not a name is an error and not an exclusion of nothing: a caller
+      # whose variable came out empty would otherwise believe the box was kept off
+      # a login, and take the next option for the login's name.
+      --exclude) shift
+         case "${1:-}" in
+           ''|-*) echo "session account auto: --exclude takes a login name" >&2
+                  _acct_say fail - - bad-option - -; return 5 ;;
+         esac
+         excl+=("$1"); exfwd+=(--exclude "$1") ;;
       --dry-run) dry=1 ;;
       --assume-spent) assume=1 ;;
       # How the locked child is entered, and deliberately not in the help: a
@@ -1026,7 +1078,8 @@ acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--dry-run [--ass
   # An assume-spent ask swaps nothing, so it takes no lock: held for the
   # seconds the probe takes, the lock would make a real decision arriving then
   # read busy, and a busy decision is not retried.
-  { [ "$locked" = 1 ] || [ "$assume" = 1 ]; } && { _acct_decide "$trigger" "$sid" "$dry" "$assume"; return $?; }
+  { [ "$locked" = 1 ] || [ "$assume" = 1 ]; } && {
+    _acct_decide "$trigger" "$sid" "$dry" "$assume" ${excl[@]+"${excl[@]}"}; return $?; }
 
   # The lock file lives under the data root, and lock_run opening it is the
   # first thing here that touches the filesystem — so a root that cannot hold it
@@ -1042,7 +1095,7 @@ acct_auto() {  # [--trigger cap|auth|usage|manual] [--sid SID] [--dry-run [--ass
   [ "$dry" = 1 ] && dryflag=--dry-run
   # shellcheck disable=SC2086  # dryflag is one word or none, never a path
   out=$(lock_run "$(acct_lock_file)" bash "$SESSION_HOME/session" account auto \
-          --locked --trigger "$trigger" --sid "$sid" $dryflag)
+          --locked --trigger "$trigger" --sid "$sid" $dryflag ${exfwd[@]+"${exfwd[@]}"})
   rc=$?
 
   # A lock file that could not be opened, which is not a lock somebody holds:

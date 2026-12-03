@@ -1750,13 +1750,24 @@ Usage: session account [list | use <#|name> | save | rm <name> | auto [opts] | e
                  --trigger cap|auth|usage|manual (what asked; default
                  manual),
                  --sid SID (the session it is for, recorded on the row),
+                 --exclude LOGIN (repeatable; the whole login name, so a seat
+                 <email>+<org> is not the plan on <email>: a login the box is
+                 never moved onto, and, when it is the live one, one to leave
+                 for the best other login with room though that stands no
+                 higher, the cooldown not holding it. With none to move to it
+                 holds as live-excluded-no-room. A name matching no saved
+                 login is ignored; nothing persists past the call; the row's
+                 detail lists the names as excl=),
                  --dry-run (rank and print; swaps and sends nothing),
                  --assume-spent (with --dry-run only: rank the live login
                  as if its 5h and weekly windows were spent, so to= names
                  where a cap would move the box, or - for nowhere; the
                  cooldown neither holds that nor starts one).
-                 Prints k=v lines. Exits 0 switched, 3 held, 4 refused,
-                 5 error; 1 or 75 mean another decision holds the lock.
+                 Prints k=v lines, the last of them live= (the login live
+                 afterwards, left out when none is known; a --dry-run's table
+                 has a live= row of its own above, so read the last). Exits 0
+                 switched, 3 held, 4 refused, 5 error; 1 or 75 mean another
+                 decision holds the lock.
                  SESSION_AUTO_SWITCH=off in session.conf disables it;
                  SESSION_SWITCH_NOTIFY=<path> names an executable run with one
                  message whenever the box moves

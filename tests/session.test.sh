@@ -5586,6 +5586,8 @@ DTAMPEREOF
     report b@example.com "$(jq -r '.oauthAccount.emailAddress' "$WD14/cfg/.claude.json")" \
         "decide: ... which by then names the incoming login, and is the witness that lies"
     report "" "$(ddet notify "$DLOG14")" "decide: ... and nothing is announced, because nothing moved"
+    report 0 "$(printf '%s\n' "$out" | grep -c '^live=')" \
+        "decide: ... and no live= line, since the identity file no longer says where the box is"
 
     # ── one decision at a time, box-wide ─────────────────────────────────────
     # The two locking backends report busy with their own code — 1 from flock(1),
@@ -5697,6 +5699,7 @@ DFAILEOF
         "decide: ... with the live credential untouched"
     report yes "$(cmp -s "$TMP/decide-claude-before" "$WD22/cfg/.claude.json" && echo yes || echo no)" \
         "decide: ... and the identity file never written, which is why this failure gets no probation"
+    report a@example.com "$(dkv live "$out")" "decide: ... with live= naming the login the box stayed on"
 
     # ── Claude Code still holds its refresh lock when the wait runs out ──────
     WD25=$(dworld); CD25=$(curlstub); DLOG25="$WD25/data/switch-log.tsv"
@@ -5716,6 +5719,7 @@ DFAILEOF
     report yes "$(cmp -s "$TMP/decide-claude-before-lock" "$WD25/cfg/.claude.json" && echo yes || echo no)" \
         "decide: ... and the identity file never written"
     report "" "$(ddet notify "$DLOG25")" "decide: ... and nothing is announced, because nothing moved"
+    report a@example.com "$(dkv live "$out")" "decide: ... with live= naming the login the box stayed on"
 
     # ── next_eligible_at when the live login lacks only Fable ────────────────
     # A candidate then has to clear all three windows to stand above it, so a
@@ -5745,6 +5749,8 @@ DFAILEOF
     report bad-option "$(dkv reason "$out")" "decide: ... named as one"
     report absent "$([ -e "$WD25/data/switch-log.tsv" ] && echo present || echo absent)" \
         "decide: ... and nothing is decided on it"
+    report 'fail 0' "$(dkv ev "$out") $(printf '%s\n' "$out" | grep -c '^live=')" \
+        "decide: ... printing its six lines and no live= for a login it never read"
 
     # ── --assume-spent: where a cap on the live login would send the box ──────
     # The ask behind the status line's compaction trigger. The live login is ranked as
@@ -5832,6 +5838,221 @@ DFAILEOF
     report '3 dry-run b@example.com' "$rc $(dkv ev "$out") $(dkv to "$out")" \
         "assume-spent: while another decision holds the lock the ask still answers, never busy"
     wait "$dlkpid" 2>/dev/null
+
+    # ── --exclude: logins the box must not stay on and must not move to ───────
+    # Each world is a fresh vault: a login is NAME:5H:WK:FABLE, the first one live
+    # (its credential serving) and the rest saved logins the decision may pick.
+    xworld() {  # SPEC... -> XW XC XL (world, curl stub, audit log)
+        local first=1 spec n f5 wk fb
+        XW=$(dworld); XC=$(curlstub); XL="$XW/data/switch-log.tsv"
+        for spec in "$@"; do
+            IFS=: read -r n f5 wk fb <<<"$spec"
+            if [ "$first" = 1 ]; then dlive "$XW" "$n" "tok-$n"; first=0; fi
+            dvent "$XW" "$n" "tok-$n"; dbody "$XC" "tok-$n" "$f5" "$wk" "$fb"
+        done
+    }
+    xtok() { jq -r '.claudeAiOauth.accessToken' "$XW/cfg/.credentials.json"; }
+    DCLOCK=$DNOW; DNOTIFY=""
+
+    # Nothing passed: the decision and its output are what they were, plus the
+    # login that is live afterwards.
+    xworld a@example.com:100:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap)
+    report "$(printf 'ev=switch\nfrom=a@example.com\nto=b@example.com\nreason=climbed\ntier=2\nnext_eligible_at=-\nlive=b@example.com')" "$out" \
+        "decide [exclude]: without --exclude a switch prints its six lines and then the login now live"
+    report "" "$(ddet excl "$XL")" "decide [exclude]: ... and its row carries no exclusions"
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap)
+    report "$(printf 'ev=hold\nfrom=a@example.com\nto=-\nreason=live-clean\ntier=2\nnext_eligible_at=-\nlive=a@example.com')" "$out" \
+        "decide [exclude]: ... a hold names the login it stayed on"
+
+    # A candidate that is excluded is never the target, however well it ranks,
+    # and its token is never sent.
+    xworld a@example.com:100:10:10 b@example.com:10:10:10 c@example.com:50:50:50
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude b@example.com); rc=$?
+    report 0 "$rc" "decide [exclude]: an excluded candidate is skipped and the next best one switched to"
+    report 'switch c@example.com c@example.com' "$(dkv ev "$out") $(dkv to "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... naming it, and the login live afterwards"
+    report tok-c@example.com "$(xtok)" "decide [exclude]: ... having installed its credential"
+    report 0 "$(dasked "$XC" tok-b@example.com)" "decide [exclude]: ... and never having asked the endpoint about the excluded one"
+    report 'b@example.com' "$(ddet excl "$XL")" "decide [exclude]: ... with the exclusion on the row's detail"
+    report 'a@example.com=100/10/10*;c@example.com=50/50/50*' "$(awk -F'\t' 'NR==1{print $7}' "$XL")" \
+        "decide [exclude]: ... and the excluded login's figures nowhere in the row, since nothing about it was read"
+
+    # With the live login not excluded, the decision is the one it would be had
+    # the excluded logins never been saved: same output, same row bar the detail.
+    xworld a@example.com:100:10:10 b@example.com:10:10:10 c@example.com:10:10:100
+    outx=$(dauto "$XW" "$XC" --trigger cap --sid s-1 --exclude b@example.com); rowx=$(cut -f2- "$XL" | sed 's/;excl=[^;]*//')
+    xworld a@example.com:100:10:10 c@example.com:10:10:100
+    outn=$(dauto "$XW" "$XC" --trigger cap --sid s-1); rown=$(cut -f2- "$XL")
+    report 'switch c@example.com 1' "$(dkv ev "$outx") $(dkv to "$outx") $(dkv tier "$outx")" \
+        "decide [exclude]: with the best candidate excluded, the next rung down is taken"
+    report "$outn" "$outx" "decide [exclude]: ... printing exactly what the vault without the excluded login prints"
+    report "$rown" "$rowx" "decide [exclude]: ... and recording the same row bar its exclusion"
+
+    xworld a@example.com:100:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude b@example.com); rc=$?
+    report 3 "$rc" "decide [exclude]: when every login with room is excluded the box holds"
+    report 'hold no-candidate a@example.com' "$(dkv ev "$out") $(dkv reason "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... as no-candidate, on the live login"
+
+    # A name that is no saved login is ignored; one login is never another's
+    # prefix, nor a different seat on the same email the same login.
+    xworld a@example.com:100:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude nobody@example.com); rc=$?
+    report '0 switch b@example.com' "$rc $(dkv ev "$out") $(dkv to "$out")" \
+        "decide [exclude]: a name matching no saved login changes nothing and is no error"
+    xworld me@example.com:100:10:10 me@example.com+org:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude me@example.com+or)
+    report 'switch me@example.com+org' "$(dkv ev "$out") $(dkv to "$out")" \
+        "decide [exclude]: part of a login's name excludes nothing"
+    xworld me@example.com:100:10:10 me@example.com+org:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude me@example.com+org)
+    report 'hold no-candidate' "$(dkv ev "$out") $(dkv reason "$out")" \
+        "decide [exclude]: a login and its seat on the same email are two logins: excluding the seat does not exclude the live plan, and the seat is no target"
+    xworld me@example.com:100:10:10 me@example.com+org:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude me@example.com)
+    report 'switch me@example.com+org' "$(dkv ev "$out") $(dkv to "$out")" \
+        "decide [exclude]: ... and excluding the plan that is live moves the box to the seat"
+
+    # An excluded live login is one to leave, though nothing stands higher.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com); rc=$?
+    report 0 "$rc" "decide [exclude]: a clean live login that is excluded is left for a clean one, exit 0"
+    report 'switch a@example.com b@example.com 2 left-excluded b@example.com' \
+        "$(dkv ev "$out") $(dkv from "$out") $(dkv to "$out") $(dkv tier "$out") $(dkv reason "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... as a switch that says why it was not a climb, to a login that serves everything"
+    report tok-b@example.com "$(xtok)" "decide [exclude]: ... having installed its credential"
+    report 'switch left-excluded a@example.com b@example.com' "$(awk -F'\t' 'NR==1{print $2, $6, $3, $4}' "$XL")" \
+        "decide [exclude]: ... on one audit row with the reason"
+    report 'a@example.com' "$(ddet excl "$XL")" "decide [exclude]: ... naming the login excluded"
+    report 'login excluded' "$(sed -n 's/^reason=//p' "$XW/cfg/.session-login-switch")" \
+        "decide [exclude]: ... and a running session is told why, not that a window was spent"
+
+    # A rejected credential is the better reason to show a running session than
+    # the exclusion that also applies.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    printf '401' > "$XC/status.tok-a@example.com"
+    printf '%s\n' '{"type":"error","error":{"type":"authentication_error"}}' > "$XC/body.tok-a@example.com"
+    out=$(dauto "$XW" "$XC" --trigger auth --exclude a@example.com)
+    report 'switch b@example.com left-excluded credential rejected' \
+        "$(dkv ev "$out") $(dkv to "$out") $(dkv reason "$out") $(sed -n 's/^reason=//p' "$XW/cfg/.session-login-switch")" \
+        "decide [exclude]: an excluded live login whose credential is refused leaves with the refusal as the reason shown"
+
+    # Only the explicit request bypasses the cooldown, and only for a live login
+    # it excludes. The cooldown holds a manual decision like any other.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    printf '%s\thold\ta@example.com\t-\tcap\tno-candidate\t-\tsid=s0\n' $(( DNOW - 100 )) > "$XL"
+    out=$(dauto "$XW" "$XC" --trigger manual); rc=$?
+    report '3 hold cooldown' "$rc $(dkv ev "$out") $(dkv reason "$out")" \
+        "decide [exclude]: a manual decision is held by the cooldown, as before"
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude b@example.com)
+    report 'hold cooldown a@example.com' "$(dkv ev "$out") $(dkv reason "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... also with exclusions that leave the live login alone"
+    report 'b@example.com' "$(ddet excl "$XL" 3)" "decide [exclude]: ... the held decision's row still showing them"
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com); rc=$?
+    report '0 switch b@example.com' "$rc $(dkv ev "$out") $(dkv to "$out")" \
+        "decide [exclude]: an excluded live login is left whatever the cooldown says"
+
+    # Excluded live login, nobody else with room.
+    xworld a@example.com:10:10:10 b@example.com:100:10:10 c@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com --exclude c@example.com); rc=$?
+    report 3 "$rc" "decide [exclude]: an excluded live login with no unexcluded login that has room is held on"
+    report 'hold live-excluded-no-room 2 a@example.com' "$(dkv ev "$out") $(dkv reason "$out") $(dkv tier "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... with a reason that says so, and the live login still the excluded one"
+    report "$DE1" "$(dkv next_eligible_at "$out")" \
+        "decide [exclude]: ... next_eligible_at being when the unexcluded login clears its spent window"
+    report tok-a@example.com "$(xtok)" "decide [exclude]: ... swapping nothing"
+    report 'hold live-excluded-no-room a@example.com,c@example.com' \
+        "$(awk -F'\t' 'NR==1{print $2, $6}' "$XL") $(ddet excl "$XL")" "decide [exclude]: ... and the row has both"
+    report 0 "$(dasked "$XC" tok-c@example.com)" "decide [exclude]: ... an excluded candidate not probed on this path either"
+
+    # What has room is what serves a model: a Fable-spent login qualifies, a
+    # login with a spent general window does not.
+    xworld a@example.com:10:10:10 b@example.com:10:10:100
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com)
+    report 'switch b@example.com 1' "$(dkv ev "$out") $(dkv to "$out") $(dkv tier "$out")" \
+        "decide [exclude]: an excluded live login is left for one that lacks only Fable, and the tier says so"
+
+    # Both live and candidates excluded.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10 c@example.com:50:50:50
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com --exclude b@example.com)
+    report 'switch c@example.com' "$(dkv ev "$out") $(dkv to "$out")" \
+        "decide [exclude]: the live login and the best candidate excluded together, the third is taken"
+
+    # A dry run reports the same decision and leaves the live login where it is.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --dry-run --trigger manual --exclude a@example.com); rc=$?
+    report '3 dry-run left-excluded b@example.com' "$rc $(dkv ev "$out") $(dkv reason "$out") $(dkv to "$out")" \
+        "decide [exclude]: a dry run says it would leave the excluded login, naming where"
+    report 'live=a@example.com' "$(printf '%s\n' "$out" | grep '^live=' | tail -n 1)" \
+        "decide [exclude]: ... its last live= line being the login still live"
+    report yes "$(printf '%s\n' "$out" | grep -q '^live=a@example.com/2/probe/10/10/10$' && echo yes || echo no)" \
+        "decide [exclude]: ... beside the table's own live= row, which keeps its form"
+    report tok-a@example.com "$(xtok)" "decide [exclude]: ... and no swap"
+    report absent "$([ -e "$XL" ] && echo present || echo absent)" "decide [exclude]: ... and no audit row"
+
+    # live= on the other outcomes, and on an argument error.
+    xworld a@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap)
+    report 'refuse too-few-logins a@example.com' "$(dkv ev "$out") $(dkv reason "$out") $(dkv live "$out")" \
+        "decide [exclude]: a refusal after the live login was read names it as live"
+    out=$(sess "$XW" PATH="$XC:$PATH" SESSION_ACCOUNTS_DIR="$XW/vault" SESSION_NOW="$DNOW" SESSION_AUTO_SWITCH=off -- account auto 2>&1)
+    report 'refuse 0' "$(dkv ev "$out") $(printf '%s\n' "$out" | grep -c '^live=')" "decide [exclude]: ... and one before any read prints no live= line"
+    out=$(dauto "$XW" "$XC" --exclude); rc=$?
+    report '5 fail bad-option 0' "$rc $(dkv ev "$out") $(dkv reason "$out") $(printf '%s\n' "$out" | grep -c '^live=')" \
+        "decide [exclude]: --exclude with no login is an argument error, not an empty exclusion"
+    # What stands where a login should is not one either: a caller that built the
+    # option from an empty variable must hear about it, not run unprotected.
+    xworld a@example.com:100:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude ''); rc=$?
+    report '5 bad-option absent' "$rc $(dkv reason "$out") $([ -e "$XL" ] && echo present || echo absent)" \
+        "decide [exclude]: ... nor is an empty one skipped, and no decision is taken on it"
+    out=$(dauto "$XW" "$XC" --trigger cap --exclude --dry-run); rc=$?
+    report '5 bad-option absent' "$rc $(dkv reason "$out") $([ -e "$XL" ] && echo present || echo absent)" \
+        "decide [exclude]: ... nor an option taken as the name of a login"
+
+    # Exit 3 with the excluded login still live carries live-excluded-no-room (above),
+    # not-writable or lock-unopenable (the data root and the lock file, nothing about
+    # the logins), so a caller reads reason=; live= says where the box is.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    if [ "$(id -u)" = 0 ]; then
+        skip "decide [exclude]: an unwritable data root" "running as root, which writes anyway"
+    else
+        chmod 500 "$XW/data"
+        out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com); rc=$?
+        chmod 700 "$XW/data"
+        report '3 hold not-writable a@example.com' "$rc $(dkv ev "$out") $(dkv reason "$out") $(dkv live "$out")" \
+            "decide [exclude]: a data root it cannot write leaves the excluded login live under its own reason"
+    fi
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    out=$(dauto "$XW" "$XC" --dry-run --trigger manual --exclude a@example.com --exclude b@example.com); rc=$?
+    report '3 dry-run live-excluded-no-room' "$rc $(dkv ev "$out") $(dkv reason "$out")" \
+        "decide [exclude]: a dry run with no unexcluded login keeps the no-room reason, under the dry-run event"
+
+    # A live login whose identity cannot be read is not known to be excluded, and
+    # is never given a name: no live= line unless the decision itself landed on one.
+    xworld a@example.com:100:10:10 b@example.com:100:10:10
+    rm -f "$XW/cfg/.claude.json"
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com); rc=$?
+    report '3 hold no-candidate unknown 0' \
+        "$rc $(dkv ev "$out") $(dkv reason "$out") $(dkv from "$out") $(printf '%s\n' "$out" | grep -c '^live=')" \
+        "decide [exclude]: a live login nothing can name prints no live= line, however the decision ends"
+    xworld a@example.com:100:10:10 b@example.com:10:10:10
+    rm -f "$XW/cfg/.claude.json"
+    out=$(dauto "$XW" "$XC" --trigger manual); rc=$?
+    report '0 switch unknown b@example.com' "$rc $(dkv ev "$out") $(dkv from "$out") $(dkv live "$out")" \
+        "decide [exclude]: ... but a switch away from it names the login it landed on"
+
+    # Nothing in the decision reads standard input: it runs from a hook and a
+    # launcher with none attached, and one held open and silent would hang it.
+    xworld a@example.com:10:10:10 b@example.com:10:10:10
+    mkfifo "$TMP/auto-stdin.fifo"; exec 8<>"$TMP/auto-stdin.fifo"
+    out=$(dauto "$XW" "$XC" --trigger manual --exclude a@example.com <&8); rc=$?
+    outd=$(dauto "$XW" "$XC" --dry-run --trigger manual --exclude b@example.com <&8); rcd=$?
+    exec 8<&-
+    report '0 switch 3 dry-run' "$rc $(dkv ev "$out") $rcd $(dkv ev "$outd")" \
+        "decide [exclude]: a decision and a dry run finish with standard input open and silent"
 
     # ── session --switch-soon: the marker the plugin compacts on ──────────────
     # One ask per quarter hour, one marker per login and window, and a marker
@@ -7228,6 +7449,11 @@ else
             "lock-open [perl]: ... saying which of the two lock conditions it met, since this one does not clear on its own"
         report absent "$([ -e "$WLKO/data/switch-log.tsv" ] && echo present || echo absent)" \
             "lock-open [perl]: ... and writes no row, no decision having been taken"
+        out=$(sess "$WLKO" PATH="$LKOBIN" SESSION_ACCOUNTS_DIR="$WLKO/vault" \
+                -- account auto --trigger manual --exclude a@example.com 2>&1); rc=$?
+        report '3 hold lock-unopenable a@example.com' \
+            "$rc $(printf '%s\n' "$out" | awk -F= '$1=="ev"{e=$2} $1=="reason"{r=$2} $1=="live"{l=$2} END{print e, r, l}')" \
+            "lock-open [perl]: ... also when the live login is excluded, which names it as still live"
         chmod 644 "$WLKO/data/switch.lock"
     fi
 fi
