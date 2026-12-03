@@ -49,6 +49,8 @@ compact_ceiling() {  # MODEL WINDOW PROJECT_DIR
 
 # Whether a tmux client viewing this session's pane typed within the bridge
 # (SESSION_ATTEND_GRACE), the silence that still counts as one working stretch.
+# It is this pane's own input, not the person's input anywhere as in `session
+# time`: typing in another tab leaves this session unattended for the hold.
 # The tail would ask whether the person is still credited after the last key,
 # which is a seconds-wide window on a box that sets it short: an autonomous turn
 # reaches the ceiling long after the prompt was typed. A hold kept for someone
