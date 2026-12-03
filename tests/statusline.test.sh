@@ -1132,8 +1132,8 @@ ctx_of() {  # PAYLOAD [VAR=VAL ...] — render, then the sidecar's line
     cat "$d/sessions/$SID.ctx" 2>/dev/null
 }
 clear_settings
-report "57785 1000000 967000" "$(ctx_of "$PX")" \
-    "ctx: the request's tokens (input, cache write, cache read, output), the window, and window-33,000 with no settings"
+report "57785 1000000 367000" "$(ctx_of "$PX")" \
+    "ctx: the request's tokens (input, cache write, cache read, output), the window, and with no settings the 400,000 that auto means on a 1M model, less 33,000"
 DCX=$(mktemp -d "$TMP/dctx.XXXXXX")
 render "$PX" SESSION_DATA_DIR="$DCX" CLAUDE_CONFIG_DIR="$CFGX" >/dev/null
 report 600 "$(mode_of "$DCX/sessions/$SID.ctx")" "ctx: the sidecar is 600"
@@ -1145,7 +1145,7 @@ report "57785 1000000 467000" "$(ctx_of "$PX")" "ctx: a top-level autoCompactWin
 settings_at "$CFGX/settings.json" '{"autoCompactWindow": 500000, "modelSettings": {"claude-fable-5": {"autoCompactWindow": 300000}}}'
 report "57785 1000000 267000" "$(ctx_of "$PX")" "ctx: the model's own entry beats the top-level key in the same file"
 settings_at "$CFGX/settings.json" '{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 300000}}}'
-report "57785 1000000 967000" "$(ctx_of "$PX")" "ctx: another model's entry says nothing about this one"
+report "57785 1000000 367000" "$(ctx_of "$PX")" "ctx: another model's entry says nothing about this one"
 settings_at "$CFGX/settings.json" '{"modelSettings": {"claude-fable-5": {"autoCompactWindow": 300000}}}'
 report "57785 1000000 267000" "$(ctx_of "$(jq '.model.id = "claude-fable-5[1m]"' "$PX" > "$TMP/pctx1m.json"; echo "$TMP/pctx1m.json")")" \
     "ctx: a [1m] model id finds the entry under the canonical name"
@@ -1158,8 +1158,10 @@ report "57785 1000000 367000" "$(ctx_of "$PX")" "ctx: the project's settings bea
 settings_at "$WORKX/.claude/settings.local.json" '{"autoCompactWindow": 300000}'
 report "57785 1000000 267000" "$(ctx_of "$PX")" "ctx: ... and the project's local settings beat both"
 settings_at "$WORKX/.claude/settings.local.json" '{"autoCompactWindow": "auto"}'
-report "57785 1000000 967000" "$(ctx_of "$PX")" "ctx: \"auto\" in a higher file means the model's own window, whatever a lower file says"
+report "57785 1000000 367000" "$(ctx_of "$PX")" "ctx: \"auto\" in a higher file means auto, whatever a lower file says"
 clear_settings
+settings_at "$CFGX/settings.json" '{"autoCompactWindow": 1000000}'
+report "57785 1000000 967000" "$(ctx_of "$PX")" "ctx: an explicit window of the model's whole 1,000,000 is its own, not auto's 400,000"
 settings_at "$CFGX/settings.json" '{"autoCompactWindow": 2000000}'
 report "57785 1000000 967000" "$(ctx_of "$PX")" "ctx: a window beyond the model's is capped at it"
 settings_at "$CFGX/settings.json" '{"autoCompactWindow": 50000}'
@@ -1192,6 +1194,11 @@ report "57785 1000000 -" "$(ctx_of "$PX")" "ctx: settings that do not parse leav
 clear_settings
 report "57785 200000 167000" "$(ctx_of "$(jq '.context_window.context_window_size = 200000' "$PX" > "$TMP/pctx200.json"; echo "$TMP/pctx200.json")")" \
     "ctx: the window is the payload's own, so a 200k model compacts at 167,000"
+settings_at "$CFGX/settings.json" '{"autoCompactWindow": "auto"}'
+report "57785 200000 167000" "$(ctx_of "$TMP/pctx200.json")" "ctx: \"auto\" on a 200k model is the model's own window"
+clear_settings
+report "57785 2000000 367000" "$(ctx_of "$(jq '.context_window.context_window_size = 2000000' "$PX" > "$TMP/pctx2m.json"; echo "$TMP/pctx2m.json")")" \
+    "ctx: auto is 400,000 on any model whose window is 1,000,000 or more"
 report "57785 0 -" "$(ctx_of "$(jq 'del(.context_window.context_window_size)' "$PX" > "$TMP/pctxnw.json"; echo "$TMP/pctxnw.json")")" \
     "ctx: a payload without a window leaves the ceiling unknown"
 PXN="$TMP/pctxn.json"; jq '.session_id = "-"' "$PX" > "$PXN"

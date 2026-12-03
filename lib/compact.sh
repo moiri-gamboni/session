@@ -12,9 +12,13 @@
 # cannot be read. The window is what applies first of: the environment variable,
 # then the first of the project's local settings, the project's settings and the
 # user's that names one (a model's own entry beating the top-level key in the
-# same file), capped at the model's window. Not read: the --autocompact launch
-# flag and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, which a hook cannot see, and managed
-# settings.
+# same file), capped at the model's window. With none set, or "auto", it is the
+# model's window, except on a model of 1,000,000 or more, where auto is 400,000
+# (Claude Code's model-config docs: compaction near 367,000). Not read: the
+# --autocompact launch flag and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, which a hook
+# cannot see, managed settings, a conversation resumed already past 400,000, and
+# a window Claude Code raises for a session. An older model with a window of
+# 1,000,000 that compacts at that window gets the lower ceiling too.
 compact_ceiling() {  # MODEL WINDOW PROJECT_DIR
   local model=$1 win=$2 dir=$3 f v setting="" acw files=()
   case "$win" in ''|*[!0-9]*|0) return 0 ;; esac
@@ -41,7 +45,9 @@ compact_ceiling() {  # MODEL WINDOW PROJECT_DIR
   # As parseInt reads it: "500k" is 500, which is then raised to the minimum.
   acw=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}; acw=${acw%%[!0-9]*}
   [ -n "$acw" ] || acw=$setting
-  case "$acw" in ''|*[!0-9]*) acw=$win ;; esac
+  case "$acw" in
+    ''|*[!0-9]*) if [ "$win" -ge 1000000 ]; then acw=400000; else acw=$win; fi ;;
+  esac
   [ "$acw" -lt 100000 ] && acw=100000
   [ "$acw" -gt "$win" ] && acw=$win
   echo $(( acw - 33000 ))
