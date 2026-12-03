@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Suite for the installer: bash tests/install.test.sh
+# Its sections run side by side (tests/sections.sh); SESSION_TEST_JOBS=1 runs them in file order.
 #
 # Cases 26-29: the installer and the uninstaller. Every case runs against a scratch
 # CLAUDE_CONFIG_DIR under mktemp, with a fake HOME, a fake `claude` on PATH (the

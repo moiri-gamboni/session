@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Suite for the statusline: bash tests/statusline.test.sh
+# Its sections run side by side (tests/sections.sh); SESSION_TEST_JOBS=1 runs them in file order.
 #
 # Cases 20-25: the statusline render. Everything here is an effect of one
 # real render: a payload goes in on stdin and the case reads what landed under

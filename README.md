@@ -635,10 +635,11 @@ Everything has run on Linux. The CLI and the statusline are written for macOS to
 ## Tests
 
 ```
-bash tests/run.sh
+bash tests/run.sh             # every suite, side by side
+bash tests/run.sh --serial    # one after another, in file order
 ```
 
-Four suites, run with this machine's bash; the summary at the end says which passed. `plugin.test.sh` validates the plugin and runs the hooks module's own tests through `claude plugin test`, so it skips where there is no `claude` on `PATH`. That the scripts stay bash 3.2 clean is checked by a lint in the suite, not by a second shell. `CLAUDE.md` has the rest.
+Four suites, run with this machine's bash. They run at once; each prints its output whole, unmixed, when it finishes, in alphabetical order, and the summary at the end says which passed. The three bash suites also run their own sections side by side, as many at a time as the machine has CPUs: `SESSION_TEST_JOBS=N` sets that number and `1` runs the sections in file order. `--serial` implies `SESSION_TEST_JOBS=1` and prints each line as it happens. `plugin.test.sh` validates the plugin and runs the hooks module's own tests through `claude plugin test`, so it skips where there is no `claude` on `PATH`. That the scripts stay bash 3.2 clean is checked by a lint in the suite, not by a second shell. `CLAUDE.md` has the rest.
 
 ## Removal
 

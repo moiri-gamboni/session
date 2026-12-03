@@ -5,13 +5,16 @@
 ## Commands
 
 ```
-bash tests/run.sh                  # every suite
-bash tests/session.test.sh         # one suite
+bash tests/run.sh                  # every suite, side by side
+bash tests/run.sh --serial         # one after another, each line as it happens
+bash tests/session.test.sh         # one suite, its sections side by side
+SESSION_TEST_JOBS=1 bash tests/session.test.sh   # ... in file order, to bisect a failure
 claude plugin test .               # the hooks module's tests alone (hooks/*.test.ts)
 ```
 
 ## Tests
 
+- **A case is a section function.** `session.test.sh`, `statusline.test.sh` and `install.test.sh` wrap each top-level case in `sec_<name>() { … }`, and `run_sections` (`tests/sections.sh`) runs the sections as concurrent subshells of the suite, `SESSION_TEST_JOBS` at a time (default the CPU count), printing each one's output in file order and adding its counters to the suite's. A section starts from what the suite's top level set up, and nothing it sets is seen by another: a helper, variable or fixture that a later case borrows is defined at the top level, not inside a section, and a file a case writes under `$TMP` is named for the case. A case that cannot share the machine (a process-table scan by name, a fixed path, a port, a tmux socket) is named `serial_<name>` and runs alone, before the rest, with a comment beside it saying what it shares. Where a case waits for another process, wait on a file or a command line, never a fixed sleep: `wait_exists`, `wait_cmdline` and `hold_lock` / `release_lock` (a lock held until released) are in `session.test.sh`. A negative check ("nothing happened") still needs its sleep, so it stays one.
 - **Branches that have never run:** `proc_env`'s `ps -Eww` fallback (Darwin-only; its case always skips), `mtime_of`'s BSD `stat -f %m`, and the macOS Keychain shape of `session account`, which the suite simulates by removing `.credentials.json` rather than testing it.
 - **The hooks module's tests run on Claude Code's engine**, not in bash: `tests/plugin.test.sh` wraps `claude plugin validate` and `claude plugin test` and skips without `claude` on `PATH`. Types are not in the repo: Claude Code lays them in `.claude-plugin/types/` when it loads the clone with `--plugin-dir`, and its plugin-authoring skill's `types/claude-code.d.ts` carries the `tsconfig.json` to check against.
 - **The compaction hold's assumptions about Claude Code and tmux were observed by hand on 2.1.301** and are listed in the comments above `--post-tool-batch` and `--compact-gate` in `session`; the suite covers the decisions against stubs only (its stdin is a pipe, Claude Code's a socket, which case 28 reproduces). Re-check them after a Claude Code update that touches compaction or hooks; the end-to-end run needs a tmux client attached under a pty that types.
