@@ -416,14 +416,14 @@ log_srcs() {
   [ -s "$live" ] && printf '%s\n' "$live"
   return 0
 }
-# Attention accrues in two distinct steps, which used to share one number.
-# BRIDGE: how long a silence between two interactions still counts as one
-# continuous stretch — you paused to read, you did not leave. TAIL: how much is
-# credited after the LAST interaction of a stretch, where nothing says you were
-# still there. Sharing one value means every stretch you walk away from books a
-# full bridge's worth, which on a fragmented day is most of the total: 13
-# stretches x 10 min is over two hours of pure grace. TAIL defaults to BRIDGE,
-# so the figure is unchanged until someone asks for a stricter one.
+# Attention accrues in two distinct steps.
+# BRIDGE: how long a silence between two interactions, in any tab or on any
+# device, still counts as one continuous stretch — you paused to read, you did
+# not leave. TAIL: how much is credited after the LAST interaction of a stretch,
+# where nothing says you were still there. Sharing one value means every
+# stretch you walk away from books a full bridge's worth, which on a fragmented
+# day is most of the total: 13 stretches x 10 min is over two hours of pure
+# grace. TAIL defaults to BRIDGE; a stricter one is asked for.
 ATTEND_GRACE="$SESSION_ATTEND_GRACE"   # bridge: silence still counted as one stretch
 ATTEND_TAIL="$SESSION_ATTEND_TAIL"     # tail: credit past the last interaction
 FIVE_GUARD="${FIVE_GUARD:-linear}"
@@ -2271,18 +2271,17 @@ doctor_main() {
 if [ "${1:-}" = --focus-mark ]; then
   # "web in|out|act CLIENT SESSION_ID": a page that stands in for the terminal
   # logs the attention it gets under the session it shows, in the row the tmux
-  # forms write, so the reader's span, idle cap and one-human rules apply as they
-  # do to a tab: `in` opens the client's span, `act` is an interaction, `out`
-  # closes it, and an `in` nothing follows is credited SESSION_ATTEND_TAIL
-  # seconds. The client name stands where tmux has a pane id because the reader
-  # remembers the last session id seen per pane to resolve rows logged without
-  # one: a `-` pane would give every web client one shared memory, and an
-  # unresolved tmux row would be credited to whichever web session spoke last.
-  # A name can never equal a tmux pane id, which starts with %. This is a
-  # program's call, not a hook's: a bad argument exits 2 and a row that cannot
-  # be stamped or written exits 1, since a row stamped with nothing reads as
-  # epoch 0 and the time would vanish without a trace. It needs no tmux, so it
-  # comes before the tmux check.
+  # forms write, so the reader treats it as it treats a tab: `in` and `act` are
+  # interactions on the one timeline, `out` ends the tail, and an `in` nothing
+  # follows is credited SESSION_ATTEND_TAIL seconds. The client name stands
+  # where tmux has a pane id because the reader remembers the last session id
+  # seen per pane to resolve rows logged without one: a `-` pane would give
+  # every web client one shared memory, and an unresolved tmux row would be
+  # credited to whichever web session spoke last. A name can never equal a tmux
+  # pane id, which starts with %. This is a program's call, not a hook's: a bad
+  # argument exits 2 and a row that cannot be stamped or written exits 1, since
+  # a row stamped with nothing reads as epoch 0 and the time would vanish
+  # without a trace. It needs no tmux, so it comes before the tmux check.
   if [ "${2:-}" = web ]; then
     wusage() {
       echo "usage: session --focus-mark web <in|out|act> <client> <session id>   (client: A-Z a-z 0-9 _ -, at most 32)" >&2
@@ -2356,8 +2355,8 @@ if [ "${1:-}" = --focus-mark ]; then
     # "switch SESSION": that session's current window changed (prefix-switch
     # inside an attach-style client — VS Code attach-main, termux/et). Only
     # meaningful when a FOCUSED client is viewing that session: log an "in",
-    # which supersedes the client's previous span in the reader. Unfocused/
-    # background switches log nothing.
+    # the person arriving on that session's window. Unfocused/background
+    # switches log nothing.
     # NB the focused test is `#{m:*focused*,#{client_flags}}`. There is no
     # client_focused format in tmux 3.4 — it expands to empty, so the
     # `#{?client_focused,...}` this used to use was false for every client and
@@ -2372,16 +2371,17 @@ if [ "${1:-}" = --focus-mark ]; then
     # terminals can only receive input while focused, so this is equivalent to
     # focused-only there; Termux flaps 1004 focus around the soft keyboard and
     # keeps typing while "blurred" (verified: input 21s after a focus-out), so
-    # activity is the truer attention signal on the phone. The reader caps
-    # attended spans at last-activity + grace and turns standalone acts into
-    # attended windows, so an abandoned focused tab still stops accruing.
+    # activity is the truer attention signal on the phone. The reader credits
+    # attention from each act to the next interaction anywhere, at most the
+    # bridge, and the tail after the last one, so an abandoned focused tab
+    # still stops accruing.
     # Rows are stamped with client_activity — the ACTUAL input time — not tick
     # time: a tab you left <90s ago still passes the recency test, and a
-    # tick-time stamp would land after its out flank, minting a phantom
-    # standalone window for a tab you already left (observed: 194 such acts in
-    # one day ≈ hours of phantom attended). With the true input time, stale
-    # desktop acts fall inside their span (absorbed by clipping) while Termux
-    # blur-typing still lands in the gap where it really happened.
+    # tick-time stamp would land after its out flank, crediting attention to a
+    # tab you already left (observed: 194 such acts in one day ≈ hours of
+    # phantom attended). With the true input time, a stale desktop act sorts
+    # before its tab's out flank, while Termux blur-typing still lands in the
+    # gap where it really happened.
     # The recency window is the caller's, because it belongs to the SAMPLING
     # RATE, not to this code: it has to be at least one tick plus slack, or
     # input between two ticks goes unseen. 90 fits the 1/min cron it was
@@ -2603,14 +2603,15 @@ Time tracking (hook-fed turn boundaries; gaps between turns never count):
                                    'yesterday'; free text ("3 days ago") needs
                                    GNU date and is refused without it
   session time ... --spans         the attended intervals themselves, as
-                                   "sid<TAB>start<TAB>end" epoch seconds
+                                   "sid<TAB>start<TAB>end" epoch seconds; no
+                                   two overlap, each instant has one session
   session time --from A --to B     attended time per day over a span of days,
                                    plus the total; one sort of the log for the
                                    whole range, and --spans works here too
   session time ... --tail S        seconds credited after the last interaction
                                    of a stretch (default: the bridge). A silence
-                                   shorter than the bridge still joins two
-                                   interactions either way.
+                                   no longer than the bridge still joins two
+                                   interactions, in any tab, either way.
   session time ... --bridge S      silence still counted as one stretch
                                    (default SESSION_ATTEND_GRACE); sets the tail
                                    with it unless --tail says otherwise
@@ -2880,130 +2881,96 @@ if [ "${submode:-}" = time ]; then
     LC_ALL=C sort -t$'\t' -k1,1n "${flogs[@]}" >"$flogf"
   fi
   # $1=window start, $2=window end, $3=focus rows to read -> attended
-  # subintervals "sid \t start \t end"
+  # subintervals "sid \t start \t end", never overlapping.
+  #
+  # There is one person, so there is one timeline of interactions across every
+  # client: an `act` mark (a tmux client's input, a web page's, a phone's that
+  # never logs a focus flank) or a focus-`in`, the person arriving on a tab.
+  # Two consecutive interactions on whatever clients, with no more than the
+  # bridge G between them, are one stretch of attention. The time between them
+  # is credited to the session of the EARLIER one, up to the moment of the later
+  # one, from which the later one's session is credited: the person was still
+  # with the output of the tab last acted on until acting somewhere else. No
+  # instant is credited twice, because each lies between two neighbours on one
+  # line. After the last interaction of a stretch (the next one, anywhere, is
+  # more than G later, or there is none) attention runs the tail T more, cut at
+  # the next interaction and at the next focus-out of that interaction's own
+  # client (a later focus-in of it is itself the next interaction), so a tab
+  # left focused on an empty desk stops T after the last input and a tab left
+  # behind stops when it was left. A focus-out inside a stretch ends nothing:
+  # going to a browser and coming back within G is a pause like any other. An interaction whose session cannot be resolved (no id, no
+  # earlier stamp for its pane, no live pane map) still continues the stretch,
+  # and the time credited to it goes to no session and is not printed.
+  #
+  # With T equal to G (the default) an interaction is credited the gap to the
+  # next one, capped at G: one idle cap on the person's timeline. What shortens
+  # it further is only the tail's cut at a focus-out.
+  #
+  # The window's own days clip the credit. An interaction up to max(G, T)
+  # before the window can still be credited into it, and the first one after
+  # the window decides whether the last one inside it was bridged, so the rows
+  # read reach that far either side: a stretch across midnight gives each day
+  # its part, whichever way the days were asked for.
   attend_fspans() {
-    local mid="$1" dend="$2" src="$3" rspans fevents
+    local mid="$1" dend="$2" src="$3"
     [ -s "$src" ] || return 0
-    # raw focus spans, per client: client \t sid \t start \t end
-    rspans=$(awk -F'\t' -v mid="$mid" -v dend="$dend" -v pm="$pmap" '
-      BEGIN { n=split(pm, L, "\n"); for (i=1;i<=n;i++) if (split(L[i], kv, "\t")==2) sid[kv[1]]=kv[2] }
+    awk -F'\t' -v mid="$mid" -v dend="$dend" -v pm="$pmap" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
+      BEGIN {
+        n=split(pm, L, "\n"); for (i=1;i<=n;i++) if (split(L[i], kv, "\t")==2) sid[kv[1]]=kv[2]
+        lo=mid-(G>T ? G : T); hi=dend+G
+      }
       # Panes get reused: pane %14 belongs to one session today and another next
       # week, so resolving an unstamped old row through the LIVE pane map credits
-      # its span to whatever session occupies that pane now. Rows arrive
+      # its time to whatever session occupies that pane now. Rows arrive
       # ts-sorted, so seen[] carries the sid stamped at or before this row — the
       # mapping as it was. The live map is the last resort, for rows that predate
       # any stamped sid for their pane (a pane logs "-" only before its first
       # render, so this is rare and always same-session).
-      NF>=6 { if ($6!="" && $6!="-") seen[$5]=$6 }
-      NF>=6 && $1+0>=mid && $1+0<dend && ($2=="in" || $2=="out") {
-        ts=$1+0; ev=$2; cl=$3; pn=$5; s=$6
-        if (s=="" || s=="-") s=(pn in seen ? seen[pn] : sid[pn])
-        # explicit %.3f: printf %s of a non-integral number goes through
-        # CONVFMT (%.6g) — scientific notation, i.e. ±1000s of precision loss
-        if (open[cl]) { if (osid[cl]!="") printf "%s\t%s\t%.3f\t%.3f\n", cl, osid[cl], open[cl], ts; open[cl]=0 }
-        if (ev=="in") { open[cl]=ts; osid[cl]=s }
-      }
-      END { for (c in open) if (open[c] && osid[c]!="") printf "%s\t%s\t%.3f\t%.3f\n", c, osid[c], open[c], dend }' "$src")
-    # tagged act/flank events: K = focus flank (client, ts) for clipping;
-    # A = activity mark (client, ts, sid — the act row's own log-time sid)
-    fevents=$(awk -F'\t' -v mid="$mid" -v dend="$dend" -v pm="$pmap" '
-      BEGIN { n=split(pm, L, "\n"); for (i=1;i<=n;i++) if (split(L[i], kv, "\t")==2) sid[kv[1]]=kv[2] }
-      NF>=6 { if ($6!="" && $6!="-") seen[$5]=$6 }   # contemporaneous pane→sid, as in rspans
-      NF>=6 && $1+0>=mid && $1+0<dend {
-        if ($2=="in" || $2=="out") printf "K\t%s\t%.3f\t%s\n", $3, $1+0, $2
-        else if ($2=="act") { s=$6; if (s=="" || s=="-") s=($5 in seen ? seen[$5] : sid[$5])
-                              printf "A\t%s\t%.3f\t%s\n", $3, $1+0, s }
-      }' "$src")
-    # Idle-cap + standalone-act attention. In-span: attention accrues in merged
-    # [interaction, +GRACE] windows inside each focus span (span start counts as
-    # an interaction; acts extend), clipped to the span — a focused-but-
-    # abandoned tab stops accruing. Standalone: an act OUTSIDE any span of its
-    # client (input while 1004-blurred — Termux flaps focus around the soft
-    # keyboard and keeps typing) opens an attended window
-    # [act, min(act+GRACE, client's next flank, day end)] for the act's own
-    # sid; overlapping same-sid windows merge, and clipping at the next flank
-    # makes double-counting against spans impossible.
-    # Output: sid \t start \t end capped subintervals.
-    printf '%s\n' "${fevents:-}" "@@SPANS@@" "${rspans:-}" | awk -F'\t' -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" -v dend="$dend" '
-      $0=="@@SPANS@@" { inspans=1; next }
-      !inspans && $1=="K" && NF==4 {
-        nk[$2]++; kt[$2, nk[$2]]=$3+0
-        # a focus-IN elsewhere is the human arriving there; a focus-OUT is not
-        # evidence of being anywhere, so only "in" joins the interaction stream
-        if ($4=="in") { gn++; gt[gn]=$3+0; gc[gn]=$2 }
-        next }
-      !inspans && $1=="A" && NF==4 { na[$2]++; at[$2, na[$2]]=$3+0; asid[$2, na[$2]]=$4
-        gn++; gt[gn]=$3+0; gc[gn]=$2; next }
-      # There is one human. Two clients can look attended at once — a tab left
-      # focused on the desktop while you type on the phone — and crediting both
-      # is the only way this can report more attention than wall clock. The logs
-      # settle it rather than a caveat in the footer: input on another client is
-      # the moment attention left this one, so this window ends there, and this
-      # client starts a fresh one at its own next interaction. Interactions are
-      # ts-sorted, so each client walks the shared stream with its own cursor.
-      function next_foreign(cl, t,   j) {
-        j = cur[cl] ? cur[cl] : 1
-        while (j <= gn && gt[j] <= t) j++
-        cur[cl] = j
-        for (; j <= gn; j++) if (gc[j] != cl) return gt[j]
-        return 0
-      }
-      function clip_foreign(cl, from, end,   f) {
-        f = next_foreign(cl, from)
-        return (f > 0 && f < end) ? f : end
-      }
-      inspans && NF==4 {
-        cl=$1; s=$2; st=$3+0; en=$4+0
-        if (s=="") next
-        ns[cl]++; ss[cl, ns[cl]]=st; se[cl, ns[cl]]=en
-        cs=st; last=st; ce=st+T; if (ce>en) ce=en
-        for (i=1; i<=na[cl]; i++) {
-          p=at[cl, i]; if (p<st || p>en) continue
-          # within a bridge of the previous interaction, AND with nothing typed
-          # elsewhere in between: same stretch, and the window end follows the
-          # NEW last interaction, not the old one
-          if (p<=last+G && clip_foreign(cl, last, p)>=p) { last=p; ce=p+T; if (ce>en) ce=en }
-          else {
-            ce=clip_foreign(cl, last, ce)
-            if (ce>cs) printf "%s\t%.3f\t%.3f\n", s, cs, ce
-            cs=p; last=p; ce=p+T; if (ce>en) ce=en
-          }
+      NF>=6 {
+        if ($6!="" && $6!="-") seen[$5]=$6
+        ts=$1+0
+        if (ts<lo) next
+        if (ts>=hi) exit
+        if ($2=="out") { nout[$3]++; out[$3, nout[$3]]=ts }
+        if ($2=="in" || $2=="act") {
+          s=$6; if (s=="" || s=="-") s=($5 in seen ? seen[$5] : sid[$5])
+          ni++; it[ni]=ts; ic[ni]=$3; is[ni]=s
         }
-        ce=clip_foreign(cl, last, ce)
-        if (ce>cs) printf "%s\t%.3f\t%.3f\n", s, cs, ce
-        next
       }
+      # Consecutive credits to one session that touch are one span.
+      function credit(s, a, b) {
+        if (s=="") return
+        if (a<mid) a=mid
+        if (b>dend) b=dend
+        if (b<=a) return
+        if (s==ps && a==pe) { pe=b; return }
+        flush(); ps=s; pb=a; pe=b
+      }
+      # explicit %.3f: printf %s of a non-integral number goes through
+      # CONVFMT (%.6g) — scientific notation, i.e. ±1000s of precision loss
+      function flush() { if (ps!="") printf "%s\t%.3f\t%.3f\n", ps, pb, pe; ps="" }
       END {
-        for (c in cur) cur[c]=1
-        for (cl in na) {
-          started=0
-          for (i=1; i<=na[cl]; i++) {
-            p=at[cl, i]; s2=asid[cl, i]
-            if (s2=="" || s2=="-") continue
-            inside=0
-            for (j=1; j<=ns[cl]; j++) if (p>=ss[cl, j] && p<se[cl, j]) { inside=1; break }
-            if (inside) continue
-            end=p+T; if (end>dend) end=dend
-            for (j=1; j<=nk[cl]; j++) if (kt[cl, j]>p) { if (kt[cl, j]<end) end=kt[cl, j]; break }
-            end=clip_foreign(cl, p, end)
-            if (end<=p) continue
-            if (started && p<=ce2 && s2==csid) { if (end>ce2) ce2=end }
-            else {
-              if (started) printf "%s\t%.3f\t%.3f\n", csid, cs2, ce2
-              cs2=p; ce2=end; csid=s2; started=1
-            }
+        for (i=1; i<=ni; i++) {
+          t=it[i]
+          if (i<ni && it[i+1]-t<=G) e=it[i+1]
+          else {
+            e=t+T
+            if (i<ni && it[i+1]<e) e=it[i+1]
+            cl=ic[i]; k=fp[cl] ? fp[cl] : 1
+            while (k<=nout[cl] && out[cl, k]<=t) k++
+            fp[cl]=k
+            if (k<=nout[cl] && out[cl, k]<e) e=out[cl, k]
           }
-          if (started) printf "%s\t%.3f\t%.3f\n", csid, cs2, ce2
+          credit(is[i], t, e)
         }
-      }'
+        flush()
+      }' "$src"
   }
   fmt_hms() { local s=$1; (( s<0 )) && s=0
               printf '%d:%02d:%02d' $((s/3600)) $(((s%3600)/60)) $((s%60)); }
   # The wall-clock time you were attending ANY session, from a set of attended
-  # subintervals — one human, so this is the only figure that reads as "time
-  # spent". Deliberately not a per-session sum: two tabs or two devices attended
-  # at once each count in full, so on a parallel day the sum runs past 24h and
-  # means nothing.
+  # subintervals. attend_fspans never overlaps them, so this is also their sum;
+  # the union is what keeps the figure wall-clock whatever the spans are.
   union_secs() {  # $1 = "sid \t start \t end" rows -> union seconds
     awk -F'\t' 'NF==3 { printf "%.3f\t%.3f\n", $2, $3 }' <<<"$1" \
       | LC_ALL=C sort -k1,1n | awk -F'\t' '
@@ -3030,18 +2997,20 @@ if [ "${submode:-}" = time ]; then
     bounds="$bounds $dayend"
     # One pass splits the log into per-day chunks. Without it each day rescans
     # the whole range — 31 scans of a month-long log, which is where the minute
-    # went. A chunk opens with the pane→sid map as it stood at the day's start,
-    # as "map" rows: a pane's sid may have been stamped days earlier, and every
-    # reader below takes those rows as mapping and none takes them as an event.
+    # went. A chunk holds the rows attend_fspans reads for its day, which reach
+    # past the day on both sides (see there), so a row near midnight is in two
+    # chunks. A chunk opens with the pane→sid map as it stood when its first row
+    # arrived, as "map" rows: a pane's sid may have been stamped days earlier,
+    # and attend_fspans takes those rows as mapping and never as an event.
     if [ -n "$flogf" ]; then
-      awk -F'\t' -v B="$bounds" -v dir="$ftmp" '
+      awk -F'\t' -v B="$bounds" -v dir="$ftmp" -v G="$ATTEND_GRACE" -v T="$ATTEND_TAIL" '
         function dump(day,   p) { for (p in seen) printf "0\tmap\t-\t-\t%s\t%s\n", p, seen[p] > (dir "/d" day) }
-        BEGIN { n=split(B, b, " ") }
+        BEGIN { n=split(B, b, " "); reach=(G>T ? G : T); lo=1; hi=0 }
         { ts=$1+0
-          if (ts>=b[1] && ts<b[n]) {
-            while (k<n-1 && ts>=b[k+1]) { if (k) close(dir "/d" k); k++; dump(k) }
-            print > (dir "/d" k)
-          }
+          while (hi<n-1 && ts>=b[hi+1]-reach) { hi++; dump(hi) }
+          while (lo<=hi && ts>=b[lo+1]+G) { close(dir "/d" lo); lo++ }
+          if (lo>=n) exit
+          for (k=lo; k<=hi; k++) print > (dir "/d" k)
           if (NF>=6 && $6!="" && $6!="-") seen[$5]=$6 }' "$flogf"
     fi
     rtot=0; i=0
@@ -3109,17 +3078,15 @@ if [ "${submode:-}" = time ]; then
               s, n[s], act[s], mx[s], uncl[s], pend[s], lastev[s], nf[s], np[s], na[s], asum[s], ended[s] } }' \
     <<<"$tmerged" | LC_ALL=C sort -t$'\t' -k3,3nr)
   # ── Correlating the two streams ─────────────────────────────────────────────
-  # Turn spans (Claude working) and focus spans (you looking) are independent
+  # Turn spans (Claude working) and attended spans (you looking) are independent
   # interval sets over the same timeline. Their per-session overlap is WATCHED:
   #   working ∧ watching  = watched (supervised work)
   #   working ∧ ¬watching = autonomous work (turn ran while you were elsewhere)
   #   ¬working ∧ watching = attended idle (reading/reviewing/typing)
-  # Focus spans: per client, an "in" opens (a new "in" first closes any open
-  # one), "out"/detach closes, still-open closes at now; sid comes from the row
+  # Attended spans come from attend_fspans: the sid is the one on the row
   # (log-time resolution; pane-map fallback for pre-first-render rows). Turn
   # spans mirror ACTIVE exactly: closed turns whole, unclosed turns up to their
-  # last evidence (same "g"/intra-turn crediting as the rows pass). Caveat: two
-  # clients focused on the same pane double-count attended (not watched depth).
+  # last evidence (same "g"/intra-turn crediting as the rows pass).
   tspans=$(awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
     function flush(sid) {
       if (pend[sid] && alive[sid]>pend[sid])
@@ -3140,13 +3107,13 @@ if [ "${submode:-}" = time ]; then
   fspans=$(attend_fspans "$midnight" "$dayend" "$flogf")
   # `--spans`: the attended intervals themselves, "sid<TAB>start<TAB>end" epoch
   # seconds, so an external reconciliation (against a time tracker, say) can
-  # union them with other interval sets instead of reimplementing the idle-cap
-  # and clipping rules and drifting from them.
+  # union them with other interval sets instead of reimplementing the attention
+  # rules and drifting from them.
   if [ "${spansout:-0}" = 1 ]; then
     [ -n "$fspans" ] && printf '%s\n' "$fspans"
     exit 0
   fi
-  # attended total + last-focus ts per sid (from the focus spans)
+  # attended total + last-attended ts per sid (from the attended spans)
   fatt=$(awk -F'\t' 'NF==3 { att[$1]+=$3-$2; if ($3+0>last[$1]) last[$1]=$3+0 }
     END { for (s in att) printf "%s\t%d\t%d\n", s, att[s], last[s] }' <<<"$fspans")
   funion=$(union_secs "$fspans")
@@ -3219,11 +3186,13 @@ if [ "${submode:-}" = time ]; then
     printf '  %-9s %6s %8s %8s %8s  %s\n' 'you' '' '' '' \
       "$(fmt_d "$funion")" 'wall clock (union)'
     printf '  (active = Claude working (turn spans; an interrupted turn counts up to\n'
-    printf '   its last observed work, so active is a floor) · attend = your focused-tab time on the\n'
-    printf '   session · watched = their overlap, active ∩ attended: supervised work.\n'
+    printf '   its last observed work, so active is a floor) · attend = your time on the\n'
+    printf '   session, from each of your interactions to your next one in any tab ·\n'
+    printf '   watched = their overlap, active ∩ attended: supervised work.\n'
     printf '   active−watched ran autonomously; attend−watched is reading/typing time.\n'
-    printf '   "you" is the union of the attend spans — the wall-clock time you spent\n'
-    printf '   attending anything. The column does not sum to it: sessions overlap)\n'
+    printf '   "you" is the wall-clock time you spent attending anything: the column\n'
+    printf '   adds up to it (to the rounding shown), one person attending one\n'
+    printf '   session at a time)\n'
     exit 0
   fi
   sid=$(resolve_sid) || { echo "session: not inside a session — use \`session time --all\`" >&2; exit 1; }

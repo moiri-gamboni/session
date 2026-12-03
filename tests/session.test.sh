@@ -2044,7 +2044,7 @@ else
     report 360 "$(printf '%s' "$j" | jq -r '.attended_s')" "case 7: with no focus log, attended falls back to active"
 
     # A focus span with one input in it. GRACE=5 means attention accrues for 5s
-    # from the span's start and 5s from the act — not the whole 300s span.
+    # from the focus-in and 5s from the act — not the whole 300s span.
     printf '%s.000\tin\tpts/9\tvsc-a\t%%14\t%s\n%s.000\tact\tpts/9\tvsc-a\t%%14\t%s\n%s.000\tout\tpts/9\tvsc-a\t%%14\t%s\n' \
         $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3700 )) "$UUID" $(( DAY0 + 3900 )) "$UUID" \
         > "$W7/data/focus-log.tsv"
@@ -8676,6 +8676,192 @@ else
     : > "$W32e/data/focus-log.tsv"
     sess "$W32e" PATH="$(minipath perl)" -- --focus-mark web in web-1 "$UUID" >/dev/null 2>&1; rc=$?
     report "1 0" "$rc $(grep -c . "$W32e/data/focus-log.tsv" || true)" "case 32: without perl to stamp the row, exit 1 and no row"
+fi
+
+echo "--- case 33: attended time is one person's timeline across every client ---"
+
+if ! have jq; then
+    skip "case 33: one timeline" "no jq"
+else
+    UUID3=33333333-3333-3333-3333-333333333333
+    T33=$(( DAY0 + 3600 ))
+    MID33=$(( DAY0 + 86400 ))
+    NOW33=$(( DAY0 + 3 * 86400 ))   # past both days of the midnight case
+    w33() {  # -> a world with an empty focus log; `time` wants a turn log to exist
+        local w; w=$(world)
+        printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+            $(( DAY0 + 60 )) "$UUID2" $(( DAY0 + 120 )) "$UUID2" > "$w/data/turn-log.tsv"
+        : > "$w/data/focus-log.tsv"
+        printf '%s\n' "$w"
+    }
+    f33() {  # WORLD OFFSET EVENT CLIENT PANE SID — one focus row at T33+OFFSET
+        printf '%s.000\t%s\t%s\tvsc-x\t%s\t%s\n' $(( T33 + $2 )) "$3" "$4" "$5" "$6" >> "$1/data/focus-log.tsv"
+    }
+    # Spans as "<first char of the session id>:<start>..<end>" in seconds from an
+    # origin, in the order printed, so each case reads as the picture it checks.
+    rel33() {  # ORIGIN, spans on stdin
+        awk -F'\t' -v t0="$1" '{ printf "%s%s:%g..%g", (NR>1?" ":""), substr($1,1,1), $2-t0, $3-t0 }'
+    }
+    spans33() {  # WORLD [VAR=VAL ...] -- [time args] -> the raw spans
+        local w=$1; shift
+        sess "$w" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=300 SESSION_ATTEND_TAIL=10 "$@"
+    }
+    s33() { local w=$1; shift; spans33 "$w" "$@" -- time --spans | rel33 "$T33"; }
+    # "sum union": the seconds the spans add up to and the seconds they cover.
+    # They are equal exactly when no instant is credited twice.
+    su33() {
+        local w=$1; shift
+        spans33 "$w" "$@" -- time --spans | LC_ALL=C sort -t$'\t' -k2,2n | awk -F'\t' '
+            { sum += $3 - $2; if (!n) { cs = $2; ce = $3; n = 1 }
+              else if ($2 > ce) { u += ce - cs; cs = $2; ce = $3 } else if ($3 > ce) ce = $3 }
+            END { if (n) u += ce - cs; printf "%g %g", sum, u }'
+    }
+
+    # Two tabs, moving between them every 40 s for ten minutes: the time after
+    # each interaction is time with that session's output, up to the other tab's
+    # next interaction, so the minutes are one unbroken stretch: 600 s of
+    # switching and the tail after the last interaction.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"
+    for k in $(seq 1 15); do
+        if [ $(( k % 2 )) = 1 ]; then f33 "$W" $(( k * 40 )) in /dev/pts/2 %2 "$UUID2"
+        else f33 "$W" $(( k * 40 )) act /dev/pts/1 %1 "$UUID"; fi
+    done
+    f33 "$W" 600 act /dev/pts/2 %2 "$UUID2"
+    out=$(s33 "$W")
+    report "1:0..40 9:40..80 1:80..120 9:120..160" "$(printf '%s' "$out" | cut -d' ' -f1-4)" \
+        "case 33 [alternate]: a tab is credited until the other tab's next interaction"
+    report "9:600..610" "$(printf '%s' "$out" | awk '{print $NF}')" \
+        "case 33 [alternate]: the last interaction is followed by the tail"
+    report "610 610" "$(su33 "$W")" "case 33 [alternate]: ten minutes of switching are one continuous 610 s"
+    # The sessions' columns add up to the wall-clock row, which they never did
+    # while each tab was credited by itself.
+    out=$(sess "$W" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=300 SESSION_ATTEND_TAIL=10 -- time --all)
+    report "5m20s 4m50s 10m10s" "$(printf '%s\n' "$out" | awk '/^  11111111 /{a=$5} /^  99999999 /{b=$5} /^  you /{c=$2} END{print a, b, c}')" \
+        "case 33 [alternate]: time --all's attend column adds up to its wall-clock row"
+
+    # The bridge is inclusive: a pause of exactly the bridge is one stretch, one
+    # second more is two.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 300 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..300 9:300..310" "$(s33 "$W")" "case 33 [bridge]: a pause of exactly the bridge is one stretch"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 301 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..10 9:301..311" "$(s33 "$W")" "case 33 [bridge]: one second more and the first gets only the tail"
+
+    # Leaving the terminal for a browser is no break: a focus-out is ignored
+    # inside a stretch, whether the person comes back on another tab or on the
+    # same one.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"; f33 "$W" 20 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 out /dev/pts/1 %1 "$UUID"
+    f33 "$W" 100 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..100 9:100..110" "$(s33 "$W")" \
+        "case 33 [focus-out]: a focus-out then input elsewhere within the bridge does not cut the first tab short"
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"; f33 "$W" 20 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 out /dev/pts/1 %1 "$UUID"
+    f33 "$W" 200 in /dev/pts/1 %1 "$UUID"
+    report "1:0..210" "$(s33 "$W")" "case 33 [focus-out]: leaving and returning to the same tab within the bridge is bridged"
+
+    # After the last interaction the tail runs, and a focus-out of the tab it
+    # was made in cuts it short: nobody is looking at that tab's output any
+    # more. Another tab's focus-out says nothing about this one.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"
+    report "1:0..10" "$(s33 "$W")" "case 33 [tail]: a lone interaction is followed by the tail"
+    report "1:0..25" "$(s33 "$W" SESSION_ATTEND_TAIL=25)" "case 33 [tail]: ... which is SESSION_ATTEND_TAIL"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 4 out /dev/pts/1 %1 "$UUID"
+    report "1:0..4" "$(s33 "$W")" "case 33 [tail]: a focus-out after the last interaction ends the tail there"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 4 out /dev/pts/2 %2 "$UUID2"
+    report "1:0..10" "$(s33 "$W")" "case 33 [tail]: ... but only the focus-out of the tab the interaction was made in"
+    # A tail longer than the bridge never runs into the next stretch.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 50 act /dev/pts/2 %2 "$UUID2"
+    report "1:0..50 9:50..150" "$(s33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100)" \
+        "case 33 [tail]: a tail longer than the bridge stops at the next interaction"
+    report "150 150" "$(su33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100)" \
+        "case 33 [tail]: ... so the sessions' time adds up to the time covered"
+    # The bridge and the tail also come as flags, which win over the environment.
+    report "1:0..50 9:50..150" "$(spans33 "$W" SESSION_ATTEND_GRACE=600 SESSION_ATTEND_TAIL=600 -- time --spans --bridge 5 --tail 100 | rel33 "$T33")" \
+        "case 33 [tail]: --bridge and --tail set the same two figures"
+    # With the tail equal to the bridge each interaction gets the gap to the
+    # next one, at most the bridge: one idle cap on the person's timeline.
+    report "1:0..5 9:50..55" "$(s33 "$W" SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=5)" \
+        "case 33 [tail]: with the tail equal to the bridge each interaction gets at most the bridge"
+
+    # An interaction whose session cannot be told (no id, no earlier stamp for
+    # its pane, no live pane map) is still the person acting: it joins the
+    # stretch, and the time credited to it belongs to no session.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 100 act /dev/pts/2 %9 -; f33 "$W" 200 act /dev/pts/3 %3 "$UUID3"
+    report "1:0..100 3:200..210" "$(s33 "$W")" \
+        "case 33 [unresolved]: an interaction with no session continues the stretch and is credited to none"
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/2 %9 "$UUID2"; f33 "$W" 100 act /dev/pts/2 %9 -
+    report "9:0..110" "$(s33 "$W")" "case 33 [unresolved]: an unstamped row takes the id its pane last showed"
+    W=$(w33)
+    printf '%s' "$UUID3" > "$W/data/panes/8"
+    f33 "$W" 0 act /dev/pts/2 %8 -
+    report "3:0..10" "$(s33 "$W")" "case 33 [unresolved]: ... and failing that the live pane map's"
+
+    # A phone-style client that only ever logs acts (no focus flanks) is on the
+    # same timeline as the terminals.
+    W=$(w33)
+    f33 "$W" 0 in /dev/pts/1 %1 "$UUID"
+    f33 "$W" 60 act phone-1 phone-1 "$UUID2"
+    f33 "$W" 120 act /dev/pts/1 %1 "$UUID"
+    report "1:0..60 9:60..120 1:120..130" "$(s33 "$W")" "case 33 [phone]: acts of a client with no focus rows join the timeline"
+    report "130 130" "$(su33 "$W")" "case 33 [phone]: ... without crediting any instant twice"
+
+    # Clients interacting in the same second credit no instant twice.
+    W=$(w33)
+    f33 "$W" 0 act /dev/pts/1 %1 "$UUID"; f33 "$W" 0 act /dev/pts/2 %2 "$UUID2"; f33 "$W" 0 act phone-1 phone-1 "$UUID3"
+    f33 "$W" 30 act /dev/pts/1 %1 "$UUID"; f33 "$W" 30 act /dev/pts/2 %2 "$UUID2"
+    out=$(su33 "$W")
+    report yes "$([ "${out% *}" = "${out#* }" ] && echo yes || echo no)" \
+        "case 33 [overlap]: interactions in the same second credit no instant twice (sum union: $out)"
+
+    # A day's figure does not depend on how it was asked for. A stretch across
+    # midnight is credited to the day on either side of it; --from/--to prints
+    # what each --date prints.
+    W=$(w33)
+    printf '%s.000\tin\t/dev/pts/1\tvsc-x\t%%1\t%s\n%s.000\tact\t/dev/pts/2\tvsc-x\t%%2\t%s\n%s.000\tact\t/dev/pts/2\tvsc-x\t%%2\t%s\n%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n' \
+        $(( MID33 - 100 )) "$UUID" $(( MID33 - 20 )) "$UUID2" $(( MID33 + 100 )) "$UUID2" $(( MID33 + 5000 )) "$UUID" \
+        >> "$W/data/focus-log.tsv"
+    d1=$(fmt_epoch "$DAY0" %F); d2=$(fmt_epoch "$MID33" %F)
+    day1=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d1" | rel33 "$MID33")
+    day2=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d2" | rel33 "$MID33")
+    rng=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --from "$d1" --to "$d2" | rel33 "$MID33")
+    report "1:-100..-20 9:-20..0" "$day1" "case 33 [midnight]: the day before gets the stretch up to midnight"
+    report "9:0..110 1:5000..5010" "$day2" "case 33 [midnight]: the day after gets the rest of it, credited to the same session"
+    report "$day1 $day2" "$rng" "case 33 [midnight]: --from/--to prints the spans of each --date"
+    # The tail reaches into the next day too, and the rows a day reads reach as
+    # far back as the longer of the tail and the bridge.
+    W=$(w33)
+    printf '%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n' $(( MID33 - 30 )) "$UUID" >> "$W/data/focus-log.tsv"
+    tl="SESSION_ATTEND_GRACE=5 SESSION_ATTEND_TAIL=100 SESSION_NOW=$NOW33"
+    day1=$(spans33 "$W" $tl -- time --spans --date "$d1" | rel33 "$MID33")
+    day2=$(spans33 "$W" $tl -- time --spans --date "$d2" | rel33 "$MID33")
+    rng=$(spans33 "$W" $tl -- time --spans --from "$d1" --to "$d2" | rel33 "$MID33")
+    report "1:-30..0 1:0..70" "$day1 $day2" "case 33 [midnight]: a tail longer than the bridge is split at midnight"
+    report "$day1 $day2" "$rng" "case 33 [midnight]: ... and --from/--to prints the same"
+
+    # A row with no session id takes the id its pane showed last, however many
+    # days back that was: in a --date run and in a range, whose per-day chunks
+    # carry the pane map they start from, across a day with no rows at all.
+    W=$(w33)
+    DAY3=$(( DAY0 + 2 * 86400 ))
+    printf '%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t%s\n%s.000\tact\t/dev/pts/1\tvsc-x\t%%1\t-\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY3 + 3600 )) >> "$W/data/focus-log.tsv"
+    d3=$(fmt_epoch "$DAY3" %F)
+    one=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --date "$d3" | rel33 "$DAY3")
+    rng=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --spans --from "$d1" --to "$d3" | rel33 "$DAY3")
+    report "1:3600..3610" "$one" "case 33 [pane map]: a row with no id takes the id its pane showed days before"
+    report "1:-169200..-169190 $one" "$rng" "case 33 [pane map]: ... and a range does the same across a day with no rows"
+    out=$(spans33 "$W" SESSION_NOW=$NOW33 -- time --from "$d1" --to "$d3")
+    report "0:00:00 0:00:20" "$(printf '%s\n' "$out" | awk '$1==d2 {a=$3} $1=="total" {b=$2} END {print a, b}' d2="$d2")" \
+        "case 33 [range]: the per-day table prints an empty day as zero and totals the days"
 fi
 
 echo
