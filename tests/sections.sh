@@ -21,9 +21,12 @@
 # line and exit status read as one run. A section that ends before it finishes
 # counts as one failure, and its output is printed anyway.
 #
-# SESSION_TEST_JOBS bounds how many sections run at once (default: the number of
-# CPUs); 1 runs them one after another in file order with the output unbuffered.
-# An interrupt kills every running section with whatever it started.
+# SESSION_TEST_JOBS bounds how many sections run at once (default: twice the
+# number of CPUs, since a section spends much of its time waiting on a timer or a
+# process it started); 1 runs them one after another in file order with the
+# output unbuffered. The longest sections start first, so the run does not end
+# on one that began last; their output is still printed in file order. An
+# interrupt kills every running section with whatever it started.
 #
 # bash 3.2 clean: no wait -n, no associative arrays.
 
@@ -65,12 +68,13 @@ _sections_abort() {
 }
 
 run_sections() {
-    local suite=${BASH_SOURCE[1]} nj=${SESSION_TEST_JOBS:-$(_sections_cpus)}
-    local -a names=() order=() state=()
-    local n=0 nserial=0 i name next flushed running alive pid
+    local suite=${BASH_SOURCE[1]} nj=${SESSION_TEST_JOBS:-$(( $(_sections_cpus) * 2 ))}
+    local -a names=() sizes=() order=() state=()
+    local n=0 nserial=0 i name size next flushed running alive pid
     case "$nj" in ''|*[!0-9]*|0) echo "SESSION_TEST_JOBS must be a positive number, not '$nj'" >&2; exit 2 ;; esac
-    while IFS= read -r name; do names[${#names[@]}]=$name; done \
-        < <(grep -oE '^(sec|serial)_[A-Za-z0-9_]+\(\) \{' "$suite" | sed 's/() {//')
+    while read -r size name; do sizes[${#sizes[@]}]=$size; names[${#names[@]}]=$name; done \
+        < <(awk '/^(sec|serial)_[A-Za-z0-9_]+\(\) \{$/ { name = $1; sub(/\(\)$/, "", name); start = NR }
+                 /^\}$/ && name != "" { print NR - start, name; name = "" }' "$suite")
     n=${#names[@]}
     [ "$n" -gt 0 ] || { echo "run_sections: no sec_ or serial_ function in $suite" >&2; exit 2; }
     _sections_dir=$(mktemp -d "$TMP/sections.XXXXXX")
@@ -83,13 +87,15 @@ run_sections() {
         return 0
     fi
 
-    # The serial sections go first and alone; the rest follow in file order.
+    # The serial sections go first and alone; the rest follow, longest first.
     for ((i = 0; i < n; i++)); do
         case "${names[$i]}" in serial_*) order[${#order[@]}]=$i; nserial=$((nserial + 1)) ;; esac
     done
-    for ((i = 0; i < n; i++)); do
-        case "${names[$i]}" in serial_*) ;; *) order[${#order[@]}]=$i ;; esac
-    done
+    while read -r size i; do
+        order[${#order[@]}]=$i
+    done < <(for ((i = 0; i < n; i++)); do
+                 case "${names[$i]}" in serial_*) ;; *) echo "${sizes[$i]} $i" ;; esac
+             done | sort -rn -k1,1)
 
     # Each section is a job of its own process group, so an interrupt can take
     # what it started with it; the group is not the terminal's, so the interrupt
