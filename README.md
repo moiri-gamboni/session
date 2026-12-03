@@ -393,8 +393,9 @@ Use this when one conversation should keep its whole context until the model's w
 
 1. Run `session autocompact off` inside the session. To act on another session of the same config dir, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
 2. If it warns that `settings.json` has no `PreCompact` hook running `--compact-gate`, run `install.sh` again: without that entry Claude Code's own compaction runs as usual. The switch is still recorded.
-3. Check with `session autocompact`, which says whether the session is on or off, or with the status line, which leads with `⏸ compaction off`.
-4. To undo it, run `session autocompact on`.
+3. If it warns that `sessions/<sid>.ctx` does not exist, the status line has not rendered for that session (or is not ours), and the hold cannot tell when the window is full: it holds at any size until the session has rendered once.
+4. Check with `session autocompact`, which says whether the session is on or off, or with the status line, which leads with `⏸ compaction off`.
+5. To undo it, run `session autocompact on`.
 
 What stops, for that session alone:
 

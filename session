@@ -574,7 +574,10 @@ autocompact_main() {
         jq -e '[.hooks.PreCompact[]?.hooks[]? | select((.command? // "") | test("--compact-gate"))] | length > 0' \
           "$SESSION_CFG/settings.json" >/dev/null 2>&1
         [ $? -eq 1 ] && echo "session autocompact: warning: $SESSION_CFG/settings.json has no PreCompact hook running --compact-gate, so Claude Code's own automatic compaction is not held (install.sh adds the entry)" >&2
-      fi ;;
+      fi
+      # The release at the full window needs the window the status line publishes.
+      [ -r "$SESSION_SNAPDIR/$sid.ctx" ] \
+        || echo "session autocompact: warning: $SESSION_SNAPDIR/$sid.ctx does not exist: without the status line's figures the hold cannot tell when the window is full, and holds at any size" >&2 ;;
     on)
       rm -f "$marker"
       echo "automatic compaction is on for this session." ;;

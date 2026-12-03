@@ -8919,9 +8919,11 @@ W33b=$(world); rm -rf "$W33b/data"
 sess "$W33b" -- autocompact off >/dev/null 2>&1; rc=$?
 report "0 present absent" "$rc $([ -e "$W33b/cfg/.session-compact-off/$UUID" ] && echo present || echo absent) $([ -e "$W33b/data" ] && echo present || echo absent)" "case 33 [off]: with no data root the marker is written and no root is made for a row"
 
-# The PreCompact entry is what makes it hold anything.
+# The PreCompact entry is what makes it hold anything, and the status line's
+# figures are what let it release at the full window.
 if have jq; then
     W33c=$(world)
+    mkdir -p "$W33c/data/sessions"; printf '400000 1000000 367000\n' > "$W33c/data/sessions/$UUID.ctx"
     sess "$W33c" -- autocompact off >/dev/null 2>"$W33c/err"; rc=$?
     report "0 empty" "$rc $([ -s "$W33c/err" ] && echo 'not empty' || echo empty)" "case 33 [warn]: with no settings.json there is nothing to warn about"
     printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true","timeout":2}]}]}}\n' > "$W33c/cfg/settings.json"
@@ -8937,6 +8939,18 @@ if have jq; then
     printf '{"hooks":{"Stop":[]}}\n' > "$W33c/cfg/settings.json"
     out=$(sess "$W33c" -- autocompact on 2>&1 >/dev/null)
     report "" "$out" "case 33 [warn]: turning it on warns of nothing"
+
+    W33d=$(world)
+    printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true"}]}]}}\n' > "$W33d/cfg/settings.json"
+    sess "$W33d" -- autocompact off >/dev/null 2>"$W33d/err"; rc=$?
+    report "0 present" "$rc $([ -e "$W33d/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 33 [ctx]: with no published figures it still switches off and exits 0"
+    report yes "$(grep -q "sessions/$UUID.ctx" "$W33d/err" && grep -q 'any size' "$W33d/err" && echo yes || echo no)" \
+        "case 33 [ctx]: ... and says on stderr that the hold then cannot tell when the window is full"
+    sess "$W33d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W33d/err"
+    report yes "$(grep -q "sessions/$UUID2.ctx" "$W33d/err" && echo yes || echo no)" "case 33 [ctx]: ... naming the session it was asked about"
+    mkdir -p "$W33d/data/sessions"; printf '400000 1000000 367000\n' > "$W33d/data/sessions/$UUID2.ctx"
+    sess "$W33d" -- autocompact off --sid "$UUID2" >/dev/null 2>"$W33d/err"
+    report "empty" "$([ -s "$W33d/err" ] && echo 'not empty' || echo empty)" "case 33 [ctx]: with that session's figures published, nothing is said"
 fi
 
 # What is not a session, or not a command.
