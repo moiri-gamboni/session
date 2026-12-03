@@ -1,6 +1,6 @@
 ---
 name: session
-description: The `session` CLI — this Claude Code session's id and title, the plan's 5-hour and weekly rate limits, per-session usage and time, subscription login switching, and reboot survival. Use when asked how close the limits are, when they reset, how full the context is, which session is using the budget, how long was spent, or what this session's id or name is; before or between waves of subagents in a big job; when a cap is spent and another login may have headroom; and to reboot the box or reopen sessions after a reboot.
+description: The `session` CLI — this Claude Code session's id and title, the plan's 5-hour and weekly rate limits, per-session usage and time, subscription login switching, and reboot survival. Use when asked how close the limits are, when they reset, how full the context is, which session is using the budget, how long was spent, or what this session's id or name is; before or between waves of subagents in a big job; when a cap is spent and another login may have headroom; to switch automatic compaction off for this one session (or back on); and to reboot the box or reopen sessions after a reboot.
 ---
 
 # session — identity, limits and time for the invoking Claude Code session
@@ -32,6 +32,7 @@ $ session
 | `session usage [--all]` | counted `$` burn and estimated share of each cap, for this session or every one |
 | `session time [--all] [--yesterday]` | turns, active, attended and watched time |
 | `session account` · `session account use <row>` | saved logins with their headroom; switch login |
+| `session autocompact [off\|on] [--sid ID]` | switch automatic compaction off for this session only, or back on; with no word, say which |
 | `session reboot` · `session resume` | reboot without losing the sessions; reopen them |
 | `session --guard` · `session --wait guard` | pacing gate for a fan-out |
 
@@ -64,6 +65,10 @@ When a cap is spent and another subscription is saved, `session account` lists e
 **active** is the sum of turn spans, start to end, tool time included and the gaps between turns excluded. **attended** is time the session's tmux tab was focused, stopping `SESSION_ATTEND_TAIL` seconds after the last keypress or scroll (default: `SESSION_ATTEND_GRACE`, 600). **watched** is their overlap. An interrupted turn can lack its end and shows as *unclosed*, adding nothing, so active is a floor.
 
 `session time --json` is what a task logger books worklog time against, reading `date`, `attended_s`, `active_s` and `attended_basis`. `attended_basis: active` means this machine has no focus tracking and `attended_s` is just `active_s`, the time the agent worked: never book it as attended time. On a machine that tracks focus, a session nobody looked at reads `attended_s: 0` with basis `focus`, which is the measurement, not a fault. The contract is README.md's "`time --json`" section; `session doctor` says which basis this machine is on.
+
+## Automatic compaction — `session autocompact`
+
+`session autocompact off` stops all three automatic compactions of this session only: Claude Code's own (at its threshold and when idle), the one ahead of a login switch and the one after a close. The conversation then grows until the model's context window is full and is compacted automatically there; `/compact` still works, and `session autocompact on` turns it back on (README, "Switching automatic compaction off for one session").
 
 ## Surviving a reboot — `session reboot` + `session resume`
 
