@@ -4,10 +4,10 @@
 # Small suites are built here and run through tests/sections.sh, side by side
 # and in file order, and what the real suites rely on is pinned: the output in
 # file order whatever order the sections finish in, the counters summed, a
-# section that ends before its last line counted as a failure, a serial_
-# section running alone and first, a section the driver cannot see refused
-# rather than left out, and an interrupt taking every section, and what it
-# started, down with it.
+# section that ends before its last line or is killed counted as a failure,
+# the setup and cleanup a suite gives its sections, a serial_ section running
+# alone and first, a section the driver cannot see refused rather than left
+# out, and an interrupt taking every section, and what it started, down with it.
 set -uo pipefail
 
 SUITE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -111,6 +111,43 @@ sec_b() {
 EOF
 report "2 passed, 0 failed, 0 skipped" "$(SESSION_TEST_JOBS=2 bash "$TMP/overlap.sh" 2>&1 | tail -1)" \
     "sections: two sections that each wait for the other both finish, so they ran together"
+
+# A section killed outright writes no counters: it is a failure all the same.
+mksuite "$TMP/killed.sh" <<EOF
+sec_killed() {
+    report 1 1 "before the kill"
+    sh -c 'echo \$PPID' > "$TMP/killed.pid"
+    kill -9 "\$(cat "$TMP/killed.pid")"
+}
+sec_after() {
+    report 1 1 "after"
+}
+EOF
+out=$(SESSION_TEST_JOBS=2 bash "$TMP/killed.sh" 2>&1); rc=$?
+report "1 1 1 passed, 1 failed, 0 skipped" \
+    "$rc $(printf '%s\n' "$out" | grep -c '^FAIL  section sec_killed ended before it finished') $(printf '%s\n' "$out" | sed -n '$p')" \
+    "sections: a section killed outright is counted as a failure, named, and the rest still runs"
+
+# section_setup runs first in each section's own subshell, section_cleanup as
+# the section ends, also when it ends early.
+mksuite "$TMP/hooks.sh" <<EOF
+section_setup() { own=set; }
+section_cleanup() { printf '%s\n' "\$own" >> "$TMP/hooks.log"; }
+sec_one() {
+    report set "\${own:-unset}" "one starts from its setup"
+    own=changed
+}
+sec_two() {
+    report set "\${own:-unset}" "two starts from its own, not from what one left"
+    own=left
+    exit 4
+}
+EOF
+out=$(SESSION_TEST_JOBS=1 bash "$TMP/hooks.sh" 2>&1)
+report "2 passed, 1 failed, 0 skipped" "$(printf '%s\n' "$out" | sed -n '$p')" \
+    "section_setup: each section starts from it, in a shell of its own"
+report "changed left" "$(tr '\n' ' ' < "$TMP/hooks.log" | sed 's/ $//')" \
+    "section_cleanup: runs as each section ends, the one that ended early included"
 
 # A serial_ section runs before the rest and alone, whatever the pool allows.
 mksuite "$TMP/lane.sh" <<EOF

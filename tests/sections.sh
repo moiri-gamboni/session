@@ -63,7 +63,8 @@ _sections_collect() {  # i name
 
 _sections_abort() {
     local i
-    for i in "${!_sections_pid[@]}"; do kill -TERM -- "-${_sections_pid[$i]}"; done
+    # Written this way because expanding an empty array is an error under set -u before bash 4.4.
+    for i in ${_sections_pid[@]+"${!_sections_pid[@]}"}; do kill -TERM -- "-${_sections_pid[$i]}"; done
     wait
     exit 130
 }
@@ -121,7 +122,7 @@ run_sections() {
             running=$((running + 1)); next=$((next + 1))
         done
         alive=" $(jobs -r -p | tr '\n' ' ') "
-        for i in "${!_sections_pid[@]}"; do
+        for i in ${_sections_pid[@]+"${!_sections_pid[@]}"}; do
             pid=${_sections_pid[$i]}
             case "$alive" in *" $pid "*) continue ;; esac
             wait "$pid"
