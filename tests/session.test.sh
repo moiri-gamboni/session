@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Suite for the session CLI: bash tests/session.test.sh
+# Its sections run side by side (tests/sections.sh); SESSION_TEST_JOBS=1 runs them in file order.
 #
 # Cases 1 and 13 are lint tripwires over every shipped script: no bash-4-only
 # construct, no reference to the machine the CLI was first written on, no
@@ -39,6 +40,52 @@ have() { command -v "$1" >/dev/null 2>&1; }
 TMP=$(mktemp -d)
 FH="$TMP/home"; mkdir -p "$FH"
 trap 'rm -rf "$TMP"' EXIT
+
+# Waits up to TENTHS tenths of a second (default 10 s) for a path to exist.
+wait_exists() {  # PATH [TENTHS]
+    local n=0
+    while [ ! -e "$1" ] && [ "$n" -lt "${2:-100}" ]; do sleep 0.1; n=$((n + 1)); done
+    [ -e "$1" ]
+}
+
+# What a lock holder runs: signals that it holds the lock (the first argument is
+# a file to create), then keeps it until the second argument exists. The bound
+# keeps a holder whose caller died from outliving the run.
+HOLD_SH='touch "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done'
+
+# A decision in flight: holds the world's switch lock until release_lock, and
+# returns once it is held, so the waiter spawned next finds it busy.
+hold_lock() {  # WORLD
+    ALW=$1
+    rm -f "$ALW/lock.held" "$ALW/lock.release"
+    lock_run "$ALW/data/switch.lock" sh -c "$HOLD_SH" _ "$ALW/lock.held" "$ALW/lock.release" &
+    ALK=$!
+    wait_exists "$ALW/lock.held" 300
+}
+release_lock() { : > "$ALW/lock.release"; wait "$ALK" 2>/dev/null; }
+
+# Waits up to 10 s for a process to have exec'd: its command line, one word per
+# line, matches the grep pattern.
+wait_cmdline() {  # PID PATTERN
+    local n=0
+    while [ "$n" -lt 100 ] && ! proc_cmdline "$1" | tr '\n' ' ' | grep -q "$2"; do sleep 0.1; n=$((n + 1)); done
+}
+
+# Waits up to 10 s until the waiter a pidfile names is blocked on its watch of
+# the config directory: a change made before that is one it never sees, since
+# the login it compares against is the one it read when it armed.
+wait_watching() {  # PIDFILE
+    local n=0 p
+    while [ "$n" -lt 100 ]; do
+        p=$(sed -n '1s/^\([0-9][0-9]*\).*/\1/p' "$1")
+        if [ -n "$p" ] && pgrep -P "$p" -x inotifywait >/dev/null; then return 0; fi
+        sleep 0.1; n=$((n + 1))
+    done
+}
+
+# A stand-in for a session's waiter that is already sleeping, named as the real
+# one is: returns once it carries the name.
+await_owner() { wait_cmdline "$1" '^rewake-waiter '; }
 
 # The probe: sources the lib under a controlled environment and evaluates $PROBE.
 # Callers drive it with `env -i`, so nothing of the outer session's config dir,
@@ -551,12 +598,12 @@ LOCKF="$TMP/lock"
 # the suite's output and the counters are the suite's own.
 lock_case() {  # $1=label $2=PATH for the callers
     local label="$1" p="$2" holder_rc i hpid
-    rm -f "$TMP/holder.ran" "$TMP/holder.rc" "$TMP/second.rc" "$LOCKF"
-    ( PATH="$p"; lock_run "$LOCKF" sh -c "touch '$TMP/holder.ran'; sleep 3"; echo $? > "$TMP/holder.rc" ) &
+    rm -f "$TMP/holder.ran" "$TMP/holder.release" "$TMP/holder.rc" "$TMP/second.rc" "$LOCKF"
+    ( PATH="$p"; lock_run "$LOCKF" sh -c "$HOLD_SH" _ "$TMP/holder.ran" "$TMP/holder.release"; echo $? > "$TMP/holder.rc" ) &
     hpid=$!
-    i=0
-    while [ ! -e "$TMP/holder.ran" ] && [ "$i" -lt 10 ]; do sleep 1; i=$(( i + 1 )); done
+    wait_exists "$TMP/holder.ran"
     ( PATH="$p"; lock_run "$LOCKF" true; echo $? > "$TMP/second.rc" )
+    : > "$TMP/holder.release"
     wait "$hpid"
     holder_rc=$(cat "$TMP/holder.rc" 2>/dev/null)
     report yes "$([ -e "$TMP/holder.ran" ] && echo yes || echo no)" "case 12 [$label]: the holder ran"
@@ -710,7 +757,7 @@ report 1 "$( (proc_ppid 0 >/dev/null 2>&1); echo $? )" "proc_ppid of a pid that 
 
 env SESSION_TEST_MARK=hello-marker sleep 30 &
 kid=$!
-sleep 1
+wait_cmdline "$kid" 'sleep 30'
 report yes "$(proc_cmdline "$kid" | tr '\n' ' ' | grep -q 'sleep 30' && echo yes || echo no)" \
     "proc_cmdline gives one argv word per line"
 report "hello-marker" "$(proc_env "$kid" SESSION_TEST_MARK)" "proc_env reads a variable out of another process"
@@ -1303,7 +1350,7 @@ else
     # A swap that fails leaves the record it found: here Claude Code's storage
     # lock stays held, so a's credential never lands and b is still the login.
     mkdir "$W14x/cfg/.storage-write.lock"
-    out=$( (sess "$W14x" SESSION_ACCOUNTS_DIR="$VX" SESSION_LOCK_WAIT=2 PATH="$(minipath curl)" -- account use a@example.com >/dev/null) 2>&1 ); rc=$?
+    out=$( (sess "$W14x" SESSION_ACCOUNTS_DIR="$VX" SESSION_LOCK_WAIT=1 PATH="$(minipath curl)" -- account use a@example.com >/dev/null) 2>&1 ); rc=$?
     report "1 $(printf 'login=b@example.com\nend=4100000000000\nplan=max')" "$rc $(cat "$W14x/cfg/.session-login-installed" 2>&1)" \
         "case 14 [swap record]: a swap that fails on a held lock leaves the record it found"
     rmdir "$W14x/cfg/.storage-write.lock"
@@ -2346,7 +2393,7 @@ ASCEOF
     # what stays alive. Verified before being relied on.
     bash -c "exec -a rewake-waiter bash -c 'sleep 30; :'" &
     OWNER=$!
-    sleep 1
+    await_owner "$OWNER"
     printf '%s\n' "$OWNER" > "$W17/data/sessions/$UUID.rewaiter"
     NOWI=$(date +%s)
     mkcache "$W17" me@example.com 95 10 $(( NOWI + 3600 )) $(( NOWI + 36000 ))
@@ -2422,13 +2469,12 @@ ASCEOF
         mkcache "$W17b" me@example.com 95 10 $(( NOWI + 3600 )) $(( NOWI + 36000 ))
         ( printf '%s' "$REW" | claude_sess "$W17b" -- --rewake-waiter >/dev/null 2>"$W17b/err"; echo $? > "$W17b/rc" ) &
         WPID=$!
-        i=0
-        while [ ! -e "$W17b/data/sessions/$UUID.rewaiter" ] && [ "$i" -lt 15 ]; do sleep 1; i=$(( i + 1 )); done
+        wait_exists "$W17b/data/sessions/$UUID.rewaiter" 150
         report present "$([ -e "$W17b/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
             "case 17: a distant reset leaves the waiter armed and sleeping"
+        wait_watching "$W17b/data/sessions/$UUID.rewaiter"
         mklogin "$W17b" other@example.com
-        i=0
-        while [ ! -e "$W17b/rc" ] && [ "$i" -lt 25 ]; do sleep 1; i=$(( i + 1 )); done
+        wait_exists "$W17b/rc" 250
         wait "$WPID" 2>/dev/null
         report 2 "$(cat "$W17b/rc" 2>/dev/null)" "case 17: a login switch mid-wait exits 2"
         report yes "$(grep -q 'login switched' "$W17b/err" && echo yes || echo no)" \
@@ -3946,7 +3992,7 @@ LKEOF
         cp "$WLH/cfg/.credentials.json" "$TMP/lk.creds.before"
         cp "$WLH/cfg/.claude.json" "$TMP/lk.claude.before"
         t0=$(date +%s)
-        out=$( (sess "$WLH" SESSION_LOCK_WAIT=2 -- account use a@ >/dev/null) 2>&1 ); rc=$?
+        out=$( (sess "$WLH" SESSION_LOCK_WAIT=1 -- account use a@ >/dev/null) 2>&1 ); rc=$?
         t1=$(date +%s)
         report 1 "$rc" "case 14 [locks]: a swap exits 1 while ${lk##*/} stays held"
         report yes "$(printf '%s' "$out" | grep -qF -- "$lk" && echo yes || echo no)" \
@@ -3970,7 +4016,7 @@ LKEOF
         local w r d; w=$(lkworld); r=$(lkreal "$w/cfg")
         case "$1" in twin) d="$r.lock" ;; *) d="$w/cfg/$1" ;; esac
         mkdir "$d"; lkage "$d" "$2"
-        out=$( (sess "$w" SESSION_LOCK_WAIT=2 -- account use a@ >/dev/null) 2>&1 ); rc=$?
+        out=$( (sess "$w" SESSION_LOCK_WAIT=1 -- account use a@ >/dev/null) 2>&1 ); rc=$?
         report "$3" "$rc" "case 14 [locks]: $4"
         if [ "$3" = 0 ]; then
             report "tok-a" "$(jq -r '.claudeAiOauth.accessToken' "$w/cfg/.credentials.json")" \
@@ -5054,6 +5100,7 @@ DI2='2099-01-02T00:00:00+00:00'; DE2=4070995200
 DI3='2099-01-03T00:00:00+00:00'; DE3=4071081600
 DCLOCK=$DNOW
 DNOTIFY=""
+DFUT=$(( $(date +%s) + 36000 ))   # a reset that has not happened by the time any section looks
 
 dvent() {  # WORLD LOGIN TOKEN [EXPIRES_MS] — a vault entry the screening accepts
     printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"%s","expiresAt":%s}}\n' \
@@ -5250,7 +5297,11 @@ else
     report 4 "$rc" "decide: one vaulted login is nothing to switch to, so it refuses"
     report too-few-logins "$(dkv reason "$out")" "decide: ... saying so"
     report 0 "$(dasked "$CD4" tok-a)" "decide: ... before any request to the endpoint"
+fi
+}
 
+sec_decide_dry() {
+if have jq && have perl; then
     # ── --dry-run: the same decision, with every write and the seam suppressed ─
     WD5=$(dworld); CD5=$(curlstub)
     dlive "$WD5" a@example.com tok-a
@@ -5466,7 +5517,11 @@ else
     report 0 "$rc" "decide: a live login the endpoint will not answer does not stop the decision"
     report unreachable "$(ddet http "$DLOG10")" \
         "decide: ... it is the network-down case, which is when the box most needs the other login"
+fi
+}
 
+sec_decide_credential() {
+if have jq && have perl; then
     # ── a credential the endpoint rejects, on either side of the decision ────
     # The cache is not evidence about a token that has just been refused. On the
     # live side ignoring that is the whole authentication-failure case; on the
@@ -5724,7 +5779,11 @@ DTAMPEREOF
     report "" "$(ddet notify "$DLOG14")" "decide: ... and nothing is announced, because nothing moved"
     report 0 "$(printf '%s\n' "$out" | grep -c '^live=')" \
         "decide: ... and no live= line, since the identity file no longer says where the box is"
+fi
+}
 
+sec_decide_lock() {
+if have jq && have perl; then
     # ── one decision at a time, box-wide ─────────────────────────────────────
     # The two locking backends report busy with their own code — 1 from flock(1),
     # 75 from the perl fallback — so neither may collide with a decision, which
@@ -5733,9 +5792,7 @@ DTAMPEREOF
     dlive "$WD15" a@example.com tok-a
     dvent "$WD15" a@example.com tok-a; dvent "$WD15" b@example.com tok-b
     dbody "$CD15" tok-a 100 10 10; dbody "$CD15" tok-b 10 10 10
-    lock_run "$WD15/data/switch.lock" sleep 3 &
-    dlkpid=$!
-    sleep 0.5
+    hold_lock "$WD15"
     out=$(dauto "$WD15" "$CD15" --trigger cap); rc=$?
     report yes "$( { [ "$rc" = 1 ] || [ "$rc" = 75 ]; } && echo yes || echo no)" \
         "decide: a decision already in flight makes the next caller busy, never a second decision"
@@ -5743,7 +5800,7 @@ DTAMPEREOF
         "decide: ... which writes no row"
     report tok-a "$(jq -r '.claudeAiOauth.accessToken' "$WD15/cfg/.credentials.json")" \
         "decide: ... and swaps nothing"
-    wait "$dlkpid" 2>/dev/null
+    release_lock
     out=$(dauto "$WD15" "$CD15" --trigger cap); rc=$?
     report 0 "$rc" "decide: ... while the same call decides normally once the lock is free"
 
@@ -5845,7 +5902,7 @@ DFAILEOF
     mkdir "$WD25/cfg/.oauth_refresh.lock"
     cp "$WD25/cfg/.claude.json" "$TMP/decide-claude-before-lock"
     out=$(sess "$WD25" PATH="$CD25:$PATH" SESSION_ACCOUNTS_DIR="$WD25/vault" SESSION_NOW="$DNOW" \
-            SESSION_SWITCH_NOTIFY="" SESSION_LOCK_WAIT=2 -- account auto --trigger cap 2>&1); rc=$?
+            SESSION_SWITCH_NOTIFY="" SESSION_LOCK_WAIT=1 -- account auto --trigger cap 2>&1); rc=$?
     report 5 "$rc" "decide: a swap that cannot take Claude Code's lock is an error"
     report 'fail swap-locked' "$(dkv ev "$out") $(dkv reason "$out")" \
         "decide: ... named as the lock, which is not the write and not a swap that did not land"
@@ -5967,14 +6024,16 @@ DFAILEOF
     dvent "$WL" a@example.com tok-a; dvent "$WL" b@example.com tok-b
     dbody "$CL" tok-a 96 10 10; dbody "$CL" tok-b 10 10 10
     DCLOCK=$DNOW; DNOTIFY=""
-    lock_run "$WL/data/switch.lock" sleep 3 &
-    dlkpid=$!
-    sleep 0.5
+    hold_lock "$WL"
     out=$(dauto "$WL" "$CL" --dry-run --assume-spent --trigger cap); rc=$?
     report '3 dry-run b@example.com' "$rc $(dkv ev "$out") $(dkv to "$out")" \
         "assume-spent: while another decision holds the lock the ask still answers, never busy"
-    wait "$dlkpid" 2>/dev/null
+    release_lock
+fi
+}
 
+sec_decide_exclude() {
+if have jq && have perl; then
     # ── --exclude: logins the box must not stay on and must not move to ───────
     # Each world is a fresh vault: a login is NAME:5H:WK:FABLE, the first one live
     # (its credential serving) and the rest saved logins the decision may pick.
@@ -6189,7 +6248,11 @@ DFAILEOF
     exec 8<&-
     report '0 switch 3 dry-run' "$rc $(dkv ev "$out") $rcd $(dkv ev "$outd")" \
         "decide [exclude]: a decision and a dry run finish with standard input open and silent"
+fi
+}
 
+sec_decide_soon() {
+if have jq && have perl; then
     # ── session --switch-soon: the marker the plugin compacts on ──────────────
     # One ask per quarter hour, one marker per login and window, and a marker
     # only when a login could take over or be signed in to again.
@@ -6366,34 +6429,79 @@ DFAILEOF
 fi
 }
 
-sec_arm() {
-echo "--- arm: a cap death decides before the waiter sleeps ---"
+# Two fixtures layered: the decision verb's world (a live credential, a vault
+# and a curl answering the usage endpoint per token) under the waiter's
+# simulated clock, so a reset hours out is reached in no real time.
+#
+# The clock base is PINNED TO THE ISO STAMPS the stub renders, because
+# next_eligible_at comes out of the probe's own reset stamps and the only
+# observable that says which target the waiter slept to is how far it slept.
+AI1='2099-01-01T00:00:00+00:00'                  # behind the base, by a day
+AI2='2099-01-02T00:00:00+00:00'; AE2=4070995200  # the base plus 1200 s
+AISOON='2099-01-01T23:50:00+00:00'               # the base plus 600 s
+AILATE='2099-01-02T01:53:20+00:00'               # the base plus 8000 s
+ABASE=$(( AE2 - 1200 ))
+AEXP=$(( ABASE + 86400 ))   # every fixture token outlives the simulated now
+ANOW=""                     # empty: the decision reads the simulated clock too
 
-if ! have jq || ! have perl; then
-    skip "arm: the armed trigger" "needs jq and perl"
-else
-    # Two fixtures layered: the decision verb's world (a live credential, a vault
-    # and a curl answering the usage endpoint per token) under the waiter's
-    # simulated clock, so a reset hours out is reached in no real time.
-    #
-    # The clock base is PINNED TO THE ISO STAMPS the stub renders, because
-    # next_eligible_at comes out of the probe's own reset stamps and the only
-    # observable that says which target the waiter slept to is how far it slept.
-    AI1='2099-01-01T00:00:00+00:00'                  # behind the base, by a day
-    AI2='2099-01-02T00:00:00+00:00'; AE2=4070995200  # the base plus 1200 s
-    AISOON='2099-01-01T23:50:00+00:00'               # the base plus 600 s
-    AILATE='2099-01-02T01:53:20+00:00'               # the base plus 8000 s
-    ABASE=$(( AE2 - 1200 ))
-    AEXP=$(( ABASE + 86400 ))   # every fixture token outlives the simulated now
-    ANOW=""                     # empty: the decision reads the simulated clock too
+AREALDATE=$(command -v date)
+AREALSLEEP=$(command -v sleep)
 
-    # `sleep` records a tick instead of sleeping and `date +%s` reports 400 s per
-    # tick — one step wider than the waiter's 300 s chunk, so every chunk lands
-    # past its own end. Only the bare `date +%s` is intercepted: the probe's
-    # `date -d ... +%s` has to reach the real one.
+# The waiter fails closed without a claude ancestor, so reaching the arming
+# arm at all needs one. Same shape as case 17's.
+cat > "$TMP/arm-asclaude.sh" <<'AASEOF'
+b=$1; shift
+timeout 60 bash "$b" "$@"
+AASEOF
+
+aworld() { local w; w=$(world); mkdir -p "$w/vault"; printf '%s\n' "$w"; }
+aent() {  # WORLD LOGIN TOKEN — a vault entry the candidate screening accepts
+    printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000}}\n' \
+        "$2" "$2" "$2" "$3" "$AEXP" > "$1/vault/$2.json"
+}
+alive() {  # WORLD LOGIN TOKEN — the identity and the credential serving requests
+    mklogin "$1" "$2"
+    printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000}}\n' "$3" "$AEXP" \
+        > "$1/cfg/.credentials.json"
+}
+adead() {  # STUB TOKEN — a credential the endpoint refuses
+    printf '401' > "$1/status.$2"
+    printf '%s\n' '{"type":"error","error":{"type":"authentication_error"}}' > "$1/body.$2"
+}
+abody() {  # STUB TOKEN FIVE WEEK FABLE [5h_ISO] [week_ISO] [fable_ISO]
+    printf '{"limits":[{"kind":"session","percent":%s,"resets_at":"%s"},{"kind":"weekly_all","percent":%s,"resets_at":"%s"},{"kind":"weekly_scoped","percent":%s,"resets_at":"%s","scope":{"model":{"display_name":"Fable"}}}]}\n' \
+        "$3" "${6:-$AI1}" "$4" "${7:-$AI1}" "$5" "${8:-$AI1}" > "$1/body.$2"
+}
+aspawn() {  # WORLD STUB ERROR_TYPE SID — one waiter, its status returned
+    printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"%s"}' "$4" "$3" \
+    | env -i PATH="$AB:$2:$PATH" HOME="$FH" TZ=UTC \
+          CLAUDE_CONFIG_DIR="$1/cfg" SESSION_DATA_DIR="$1/data" \
+          SESSION_ACCOUNTS_DIR="$1/vault" SESSION_SWITCH_NOTIFY="" SESSION_NOW="$ANOW" \
+          CLAUDE_CODE_SESSION_ID="$4" \
+          bash -c 'exec -a claude bash "$@"' _ "$TMP/arm-asclaude.sh" "$BIN" --rewake-waiter \
+          >/dev/null
+}
+# The waiter's exit code IS the wake-up, so the status is returned and the
+# wake-up text goes to a file a `$(...)` capture could not hand back.
+arun() {  # WORLD STUB ERROR_TYPE — from a fresh tick count and no waiter
+    : > "$AB/ticks"
+    rm -f "$1/data/sessions/$UUID.rewaiter"
+    aspawn "$1" "$2" "$3" "$UUID" 2>"$ARMERR"
+}
+asaid() { grep -q "$1" "$ARMERR" && echo yes || echo no; }
+aticks() { grep -c . "$AB/ticks"; }
+arows() { grep -c . "$1/data/switch-log.tsv" 2>/dev/null || echo 0; }
+aswitches() { awk -F'\t' '$2 == "switch"' "$1/data/switch-log.tsv" 2>/dev/null | grep -c . || true; }
+atok() { jq -r '.claudeAiOauth.accessToken' "$1/cfg/.credentials.json"; }
+
+
+# `sleep` records a tick instead of sleeping and `date +%s` reports 400 s per
+# tick — one step wider than the waiter's 300 s chunk, so every chunk lands
+# past its own end. Only the bare `date +%s` is intercepted: the probe's
+# `date -d ... +%s` has to reach the real one.
+arm_init() {
     AB=$(mktemp -d "$TMP/armbin.XXXXXX")
-    AREALDATE=$(command -v date)
-    AREALSLEEP=$(command -v sleep)
+    ARMERR="$AB/arm.err"
     cat > "$AB/sleep" <<ATICKEOF
 #!/bin/sh
 echo tick >> "$AB/ticks"
@@ -6415,55 +6523,15 @@ case "\$*" in
 esac
 ACLKEOF
     chmod +x "$AB/sleep" "$AB/inotifywait" "$AB/date"
+}
 
-    # The waiter fails closed without a claude ancestor, so reaching the arming
-    # arm at all needs one. Same shape as case 17's, kept local so this block
-    # stands on its own.
-    cat > "$TMP/arm-asclaude.sh" <<'AASEOF'
-b=$1; shift
-timeout 60 bash "$b" "$@"
-AASEOF
+sec_arm() {
+echo "--- arm: a cap death decides before the waiter sleeps ---"
 
-    aworld() { local w; w=$(world); mkdir -p "$w/vault"; printf '%s\n' "$w"; }
-    aent() {  # WORLD LOGIN TOKEN — a vault entry the candidate screening accepts
-        printf '{"email":"%s","login":"%s","oauthAccount":{"emailAddress":"%s"},"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000}}\n' \
-            "$2" "$2" "$2" "$3" "$AEXP" > "$1/vault/$2.json"
-    }
-    alive() {  # WORLD LOGIN TOKEN — the identity and the credential serving requests
-        mklogin "$1" "$2"
-        printf '{"claudeAiOauth":{"accessToken":"%s","expiresAt":%s000}}\n' "$3" "$AEXP" \
-            > "$1/cfg/.credentials.json"
-    }
-    adead() {  # STUB TOKEN — a credential the endpoint refuses
-        printf '401' > "$1/status.$2"
-        printf '%s\n' '{"type":"error","error":{"type":"authentication_error"}}' > "$1/body.$2"
-    }
-    abody() {  # STUB TOKEN FIVE WEEK FABLE [5h_ISO] [week_ISO] [fable_ISO]
-        printf '{"limits":[{"kind":"session","percent":%s,"resets_at":"%s"},{"kind":"weekly_all","percent":%s,"resets_at":"%s"},{"kind":"weekly_scoped","percent":%s,"resets_at":"%s","scope":{"model":{"display_name":"Fable"}}}]}\n' \
-            "$3" "${6:-$AI1}" "$4" "${7:-$AI1}" "$5" "${8:-$AI1}" > "$1/body.$2"
-    }
-    ARMERR="$TMP/arm.err"
-    aspawn() {  # WORLD STUB ERROR_TYPE SID — one waiter, its status returned
-        printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"%s"}' "$4" "$3" \
-        | env -i PATH="$AB:$2:$PATH" HOME="$FH" TZ=UTC \
-              CLAUDE_CONFIG_DIR="$1/cfg" SESSION_DATA_DIR="$1/data" \
-              SESSION_ACCOUNTS_DIR="$1/vault" SESSION_SWITCH_NOTIFY="" SESSION_NOW="$ANOW" \
-              CLAUDE_CODE_SESSION_ID="$4" \
-              bash -c 'exec -a claude bash "$@"' _ "$TMP/arm-asclaude.sh" "$BIN" --rewake-waiter \
-              >/dev/null
-    }
-    # The waiter's exit code IS the wake-up, so the status is returned and the
-    # wake-up text goes to a file a `$(...)` capture could not hand back.
-    arun() {  # WORLD STUB ERROR_TYPE — from a fresh tick count and no waiter
-        : > "$AB/ticks"
-        rm -f "$1/data/sessions/$UUID.rewaiter"
-        aspawn "$1" "$2" "$3" "$UUID" 2>"$ARMERR"
-    }
-    asaid() { grep -q "$1" "$ARMERR" && echo yes || echo no; }
-    aticks() { grep -c . "$AB/ticks"; }
-    arows() { grep -c . "$1/data/switch-log.tsv" 2>/dev/null || echo 0; }
-    aswitches() { awk -F'\t' '$2 == "switch"' "$1/data/switch-log.tsv" 2>/dev/null | grep -c . || true; }
-    atok() { jq -r '.claudeAiOauth.accessToken' "$1/cfg/.credentials.json"; }
+if ! have jq || ! have perl; then
+    skip "arm: the armed trigger" "needs jq and perl"
+else
+    arm_init
 
     # ── a cap death the box can answer by moving ──────────────────────────────
     WA1=$(aworld); CA1=$(curlstub)
@@ -6494,7 +6562,7 @@ AASEOF
     mkcache "$WA2" a@example.com 10 10 $(( ABASE + 4000 )) $(( ABASE + 5000 ))
     bash -c "exec -a rewake-waiter bash -c 'sleep 30; :'" &
     AOWNER=$!
-    sleep 1
+    await_owner "$AOWNER"
     printf '%s\n' "$AOWNER" > "$WA2/data/sessions/$UUID.rewaiter"
     : > "$AB/ticks"
     aspawn "$WA2" "$CA2" rate_limit "$UUID" 2>"$ARMERR"; rc=$?
@@ -6563,6 +6631,12 @@ AASEOF
     report 0 "$(arows "$WA6")" "arm: ... writing no row"
     report tok-a "$(atok "$WA6")" "arm: ... and leaving the live login alone"
 
+fi
+}
+
+sec_arm_lock() {
+if have jq && have perl; then
+    arm_init
     # ── a busy lock: no retry, and no reading of somebody else's decision ─────
     # Busy is 1 under flock(1) and 75 under the perl fallback. Both legs of this
     # suite resolve lock_run to flock(1), so only the 1 is exercised here; the 75
@@ -6577,9 +6651,7 @@ AASEOF
     # session the box had just moved when nothing moved.
     printf '%s\tswitch\tx@example.com\ty@example.com\tcap\tclimbed\t-\tsid=-;tier=2\n' \
         "$ABASE" > "$WA4/data/switch-log.tsv"
-    lock_run "$WA4/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA4"
     arun "$WA4" "$CA4" rate_limit; rc=$?
     report 2 "$rc" "arm: a decision already in flight leaves the waiter to sleep the cap out"
     report yes "$(asaid '5h rate-limit window has reset')" \
@@ -6588,7 +6660,7 @@ AASEOF
         "arm: ... never on an audit row describing a decision it did not just cause"
     report 10 "$(aticks)" "arm: ... having slept the whole way to the 5h reset"
     report 1 "$(arows "$WA4")" "arm: ... and taking no decision of its own"
-    wait "$ALK" 2>/dev/null
+    release_lock
 
     # ── an authentication death that moves nothing waits for a new credential ─
     # No reset lifts it; a credential that changes does. Here the decision finds
@@ -6602,9 +6674,7 @@ AASEOF
     WN16=$(aworld); alive "$WN16" b@example.com tok-b   # what the other decision installs
     printf '#!/bin/sh\ncp %s %s %s/\n' "$WN16/cfg/.claude.json" "$WN16/cfg/.credentials.json" \
         "$WA16/cfg" > "$AB/on-wait"; chmod +x "$AB/on-wait"
-    lock_run "$WA16/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA16"
     arun "$WA16" "$CA16" authentication_failed; rc=$?
     report 2 "$rc" "arm: an authentication death that moves nothing wakes when another login is installed"
     report yes "$(asaid 'login switched (a@example.com → b@example.com)')" \
@@ -6612,7 +6682,7 @@ AASEOF
     report 0 "$(arows "$WA16")" "arm: ... taking no decision of its own while another was in flight"
     report absent "$([ -e "$WA16/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
         "arm: ... leaving no waiter behind"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
     # A fresh sign-in to the same login, after Claude Code blanked the token it
     # could not renew: no other login is installed, the token is new.
@@ -6624,14 +6694,12 @@ AASEOF
     printf '{"claudeAiOauth":{"accessToken":"tok-a2","expiresAt":%s000}}\n' "$AEXP" > "$WA17/renewed.json"
     printf '#!/bin/sh\ncp %s %s\n' "$WA17/renewed.json" "$WA17/cfg/.credentials.json" > "$AB/on-wait"
     chmod +x "$AB/on-wait"
-    lock_run "$WA17/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA17"
     arun "$WA17" "$CA17" authentication_failed; rc=$?
     report 2 "$rc" "arm: ... and when the same login signs in again"
     report yes "$(asaid 'a@example.com has a new credential')" "arm: ... saying so"
     report 1 "$(aticks)" "arm: ... at the first change the watch sees"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
     # A cap death is not lifted by a renewal: woken on one, the session would retry
     # into the same cap every time Claude Code renews its token.
@@ -6643,15 +6711,19 @@ AASEOF
     printf '{"claudeAiOauth":{"accessToken":"tok-a2","expiresAt":%s000}}\n' "$AEXP" > "$WA18/renewed.json"
     printf '#!/bin/sh\ncp %s %s\n' "$WA18/renewed.json" "$WA18/cfg/.credentials.json" > "$AB/on-wait"
     chmod +x "$AB/on-wait"
-    lock_run "$WA18/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA18"
     arun "$WA18" "$CA18" rate_limit; rc=$?
     report 2 "$rc" "arm: a cap death sleeps through a renewal of its login's token"
     report yes "$(asaid '5h rate-limit window has reset')" "arm: ... to the reset it derived"
     report no "$(asaid 'new credential')" "arm: ... never waking on the renewal"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
+fi
+}
+
+sec_arm_credential() {
+if have jq && have perl; then
+    arm_init
     # Claude Code blanks a token it failed to renew: that is no fix, and waking
     # on it would retry into the same failure.
     WA22=$(aworld); CA22=$(curlstub)
@@ -6662,13 +6734,11 @@ AASEOF
     printf '{"claudeAiOauth":{"accessToken":"","expiresAt":0}}\n' > "$WA22/blank.json"
     printf '#!/bin/sh\ncp %s %s\n' "$WA22/blank.json" "$WA22/cfg/.credentials.json" > "$AB/on-wait"
     chmod +x "$AB/on-wait"
-    lock_run "$WA22/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA22"
     arun "$WA22" "$CA22" authentication_failed; rc=$?
     report 0 "$rc" "arm: an authentication death sleeps through its token being blanked"
     report 216 "$(aticks)" "arm: ... for the whole day"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
     # A renewal that lands while the decision runs is still a change: the token
     # the waiter compares against is the one read before the decision.
@@ -6712,14 +6782,18 @@ AASEOF
     printf '{"claudeAiOauth":{"accessToken":"tok-a2","expiresAt":%s000}}\n' "$AEXP" > "$WA25/renewed.json"
     printf '#!/bin/sh\ncp %s %s\n' "$WA25/renewed.json" "$WA25/cfg/.credentials.json" > "$AB/on-wait"
     chmod +x "$AB/on-wait"
-    lock_run "$WA25/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA25"
     arun "$WA25" "$CA25" billing_error; rc=$?
     report 0 "$rc" "arm: a billing death sleeps through a renewal of its login's token"
     report 216 "$(aticks)" "arm: ... for the whole day"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
+fi
+}
+
+sec_arm_slot() {
+if have jq && have perl; then
+    arm_init
     # The session's one waiter slot. An authentication waiter waits on the
     # credential and on no reset, so a later cap death takes its place, is woken
     # at its reset, and the authentication waiter leaves waking no one. The cap
@@ -6741,9 +6815,7 @@ printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"rate_li
 echo \$? > "$WA26/cap.rc"
 AOWEOF
     chmod +x "$AB/on-wait"
-    lock_run "$WA26/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA26"
     arun "$WA26" "$CA26" authentication_failed; rc=$?
     report 2 "$(cat "$WA26/cap.rc" 2>/dev/null)" \
         "arm: a cap death takes the waiter slot from an authentication waiter"
@@ -6753,7 +6825,7 @@ AOWEOF
     report no "$(asaid 'credential\|switched')" "arm: ... waking no one"
     report absent "$([ -e "$WA26/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
         "arm: ... and neither leaves a pidfile behind"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
     # The other way round: a session whose warned window already has a waiter
     # sleeping to its reset dies on authentication. The death takes the slot, and
@@ -6765,20 +6837,18 @@ AOWEOF
     mkcache "$WA28" a@example.com 10 10 $(( ABASE + 4000 )) $(( ABASE + 5000 ))
     bash -c "exec -a rewake-waiter bash -c 'sleep 30; :'" &
     AOWNER=$!
-    sleep 1
+    await_owner "$AOWNER"
     printf '%s reset\n' "$AOWNER" > "$WA28/data/sessions/$UUID.rewaiter"
     printf '{"claudeAiOauth":{"accessToken":"tok-a2","expiresAt":%s000}}\n' "$AEXP" > "$WA28/renewed.json"
     printf '#!/bin/sh\ncp %s %s\n' "$WA28/renewed.json" "$WA28/cfg/.credentials.json" > "$AB/on-wait"
     chmod +x "$AB/on-wait"
-    lock_run "$WA28/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA28"
     : > "$AB/ticks"
     aspawn "$WA28" "$CA28" authentication_failed "$UUID" 2>"$ARMERR"; rc=$?
     report 2 "$rc" "arm: an authentication death takes the slot from a waiter sleeping to a reset"
     report yes "$(asaid 'has a new credential')" "arm: ... and wakes on the new token"
     kill "$AOWNER" 2>/dev/null; wait "$AOWNER" 2>/dev/null
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
     # A reset waiter replaced in its last chunk, by an authentication death
     # taking the slot, does not deliver its reset wake.
@@ -6837,17 +6907,21 @@ printf '{"session_id":"%s","prompt_id":"p1"}' "$UUID" \\
 echo \$? > "$WA27/hook.rc"
 AOWEOF
     chmod +x "$AB/on-wait"
-    lock_run "$WA27/data/switch.lock" "$AREALSLEEP" 5 &
-    ALK=$!
-    sleep 1
+    hold_lock "$WA27"
     arun "$WA27" "$CA27" authentication_failed; rc=$?
     report 0 "$rc" "arm: a prompt ends an authentication waiter"
     report 1 "$(aticks)" "arm: ... at its next look"
     report 0 "$(cat "$WA27/hook.rc" 2>/dev/null)" "arm: ... the prompt's hook that did it exiting 0"
     report absent "$([ -e "$WA27/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
         "arm: ... and no pidfile is left"
-    wait "$ALK" 2>/dev/null; rm -f "$AB/on-wait"
+    release_lock; rm -f "$AB/on-wait"
 
+fi
+}
+
+sec_arm_nocache() {
+if have jq && have perl; then
+    arm_init
     # ── the insertion point: above the exit that used to end it here ──────────
     WA5=$(aworld); CA5=$(curlstub)
     alive "$WA5" a@example.com tok-a
@@ -6910,6 +6984,12 @@ AOWEOF
     report no "$(asaid 'earlier cap no longer applies')" \
         "arm: ... and never told the earlier cap is gone, which for a Fable turn is false"
 
+fi
+}
+
+sec_arm_early() {
+if have jq && have perl; then
+    arm_init
     # ── an early wake at next_eligible_at is not a reset wake ────────────────
     # The hold names the time its best rejected candidate climbs above the live
     # login. That shortens the sleep once; it does not become the target, and it
@@ -6997,6 +7077,12 @@ ATURNEOF
     report 10 "$(aticks)" "arm: ... the sleep still ends at the 5h reset"
     report 1 "$(arows "$WA16")" "arm: ... and nothing re-decides on the way, with a time named past the reset"
 
+fi
+}
+
+sec_arm_race() {
+if have jq && have perl; then
+    arm_init
     # ── every spawn decides; the lock makes it one decision ──────────────────
     WA12=$(aworld); CA12=$(curlstub)
     alive "$WA12" a@example.com tok-a
@@ -7031,18 +7117,17 @@ ATURNEOF
                 bash -c 'exec -a claude bash "$@"' _ "$TMP/arm-asclaude.sh" "$BIN" --rewake-waiter \
                 >/dev/null 2>"$WA11/err"; echo $? > "$WA11/rc" ) &
         AWPID=$!
-        i=0
-        while [ ! -e "$WA11/data/sessions/$UUID.rewaiter" ] && [ "$i" -lt 15 ]; do sleep 1; i=$(( i + 1 )); done
+        wait_exists "$WA11/data/sessions/$UUID.rewaiter" 150
         report present "$([ -e "$WA11/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
             "arm: a decision that refuses leaves the waiter armed on its reset"
+        wait_watching "$WA11/data/sessions/$UUID.rewaiter"
         printf '%s\tswitch\ta@example.com\tb@example.com\tcap\tclimbed\t-\tsid=-;tier=1;notify=off\n' \
             "$(date +%s)" >> "$WA11/data/switch-log.tsv"
         # Another process's switch: b's credential installed, then its identity.
         # The identity alone is not a switch, since the credential names the login.
         aent "$WA11" b@example.com tok-b
         alive "$WA11" b@example.com tok-b
-        i=0
-        while [ ! -e "$WA11/rc" ] && [ "$i" -lt 25 ]; do sleep 1; i=$(( i + 1 )); done
+        wait_exists "$WA11/rc" 250
         wait "$AWPID" 2>/dev/null
         report 2 "$(cat "$WA11/rc" 2>/dev/null)" "arm: a waiter woken by a switch it did not take exits 2"
         report yes "$(grep -q 'except Fable' "$WA11/err" && echo yes || echo no)" \
@@ -7249,12 +7334,10 @@ else
 
     # ── a decision in flight ─────────────────────────────────────────────────
     WDC8=$(dcworld)
-    ( lock_run "$WDC8/data/switch.lock" sleep 5 >/dev/null 2>&1 ) &
-    dcpid=$!
-    sleep 0.3 2>/dev/null || sleep 1
+    hold_lock "$WDC8"
     out=$(ddoc "$WDC8")
     report yes "$(dcsays "$out" switcher 'lock not free')" "doctor: a decision in flight is visible on the lock"
-    wait "$dcpid" 2>/dev/null
+    release_lock
     out=$(ddoc "$WDC8")
     report no "$(dcsays "$out" switcher 'lock not free')" "doctor: ... and once it has finished the lock is free again"
 
@@ -7308,7 +7391,8 @@ else
     report "" "$(dcstate "$DCOK" vault)" "doctor: a vault with nothing mislabelled says nothing"
 
     # ── a setting nothing reads is not the doctor's business ────────────────
-    out=$(ddoc "$WDC" USAGE_WARN_PCT=ninety); rc=$?
+    WDC13=$(dcworld)   # the section's first world has outlived the doctor's two-minute cache age
+    out=$(ddoc "$WDC13" USAGE_WARN_PCT=ninety); rc=$?
     report 0 "$rc" "doctor: a USAGE_WARN_PCT that is not a number is not a failure"
     report "" "$(dcstate "$out" 'warn pct')" "doctor: ... and has no line of its own"
 fi
@@ -7575,14 +7659,14 @@ else
         # The other half of the same contract: a lock somebody holds still reports
         # busy, so the two conditions are separated rather than one renamed.
         LKOH="$TMP/lockopen-held"
-        rm -f "$LKOH" "$TMP/lockopen.ran"
-        ( PATH="$LKOBIN"; lock_run "$LKOH" sh -c "touch '$TMP/lockopen.ran'; sleep 3" ) &
+        rm -f "$LKOH" "$TMP/lockopen.ran" "$TMP/lockopen.release"
+        ( PATH="$LKOBIN"; lock_run "$LKOH" sh -c "$HOLD_SH" _ "$TMP/lockopen.ran" "$TMP/lockopen.release" ) &
         lkopid=$!
-        lkon=0
-        while [ ! -e "$TMP/lockopen.ran" ] && [ "$lkon" -lt 10 ]; do sleep 1; lkon=$(( lkon + 1 )); done
+        wait_exists "$TMP/lockopen.ran"
         lkoh_rc=$( PATH="$LKOBIN"; lock_run "$LKOH" ls >/dev/null 2>&1; echo $? )
+        : > "$TMP/lockopen.release"
         wait "$lkopid"
-        rm -f "$TMP/lockopen.ran"
+        rm -f "$TMP/lockopen.ran" "$TMP/lockopen.release"
         report 75 "$lkoh_rc" "lock-open [perl]: a lock another process holds still reports busy"
 
         # What the decision verb does with it. Not an exit code left for a caller
@@ -8480,17 +8564,11 @@ else
 fi
 }
 
-sec_case30() {
-echo "--- case 30: a session closed holding a large context is compacted in the background ---"
-
-if ! have jq || ! have perl; then
-    skip "case 30: close compaction" "needs jq and perl"
-else
-    FT30=$(mktemp -d "$TMP/ft30.XXXXXX")
-    # `claude -p --resume ID /compact` as the background run calls it. It notes
-    # how it was called, stands in for Claude Code's own hooks around a headless
-    # run when asked to, and then does what its mode file says.
-    cat > "$FT30/claude" <<'STUB30'
+FT30=$(mktemp -d "$TMP/ft30.XXXXXX")
+# `claude -p --resume ID /compact` as the background run calls it. It notes
+# how it was called, stands in for Claude Code's own hooks around a headless
+# run when asked to, and then does what its mode file says.
+cat > "$FT30/claude" <<'STUB30'
 #!/bin/sh
 d=$(dirname "$0")
 printf '%s\n' "$*" >> "$d/argv"
@@ -8499,76 +8577,84 @@ echo $$ > "$d/pid"
 tp=$(cat "$d/transcript"); sid=$(cat "$d/sid")
 total=$(cat "$d/total" 2>/dev/null || echo 1.25)
 if [ -s "$d/hooks" ]; then
-    for h in --hook --turn-end --turn-fail --session-end --subagent-start --subagent-end --compact-mark --perm-mark --compact-gate --post-tool-batch --rewake-waiter; do
-        printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","reason":"other","trigger":"manual","agent_id":"a1","prompt_id":"p9","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$sid" "$tp" "$PWD" \
-            | CLAUDE_CODE_ENTRYPOINT=cli bash "$(cat "$d/bin")" "$h" >> "$d/hookout"
-    done
+for h in --hook --turn-end --turn-fail --session-end --subagent-start --subagent-end --compact-mark --perm-mark --compact-gate --post-tool-batch --rewake-waiter; do
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","reason":"other","trigger":"manual","agent_id":"a1","prompt_id":"p9","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$sid" "$tp" "$PWD" \
+        | CLAUDE_CODE_ENTRYPOINT=cli bash "$(cat "$d/bin")" "$h" >> "$d/hookout"
+done
 fi
 case "$(cat "$d/mode" 2>/dev/null)" in
-    fail) printf 'API Error:\toverloaded\n' >&2; echo "try again later" >&2; exit 1 ;;
-    failjson) printf '{"is_error":true,"result":"usage limit reached"}\n'; exit 1 ;;
-    noboundary) printf '{"type":"result","subtype":"success","is_error":false,"result":"Not enough messages to compact","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-    noboundaryquiet) printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-    noboundarylong) printf 'x%.0s' $(seq 1 500) >&2; printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-    hang) exec sleep 60 ;;
+fail) printf 'API Error:\toverloaded\n' >&2; echo "try again later" >&2; exit 1 ;;
+failjson) printf '{"is_error":true,"result":"usage limit reached"}\n'; exit 1 ;;
+noboundary) printf '{"type":"result","subtype":"success","is_error":false,"result":"Not enough messages to compact","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+noboundaryquiet) printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+noboundarylong) printf 'x%.0s' $(seq 1 500) >&2; printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+hang) exec sleep 60 ;;
 esac
 printf '{"type":"system","subtype":"compact_boundary","uuid":"b-%s","timestamp":"2099-01-01T00:00:00.000Z","compactMetadata":{"trigger":"manual","preTokens":412000,"postTokens":16000}}\n' "$$" >> "$tp"
 printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":4200,"total_cost_usd":%s}\n' "$total"
 STUB30
-    chmod +x "$FT30/claude"
-    CHILD30=$(mktemp -d "$TMP/cp30.XXXXXX")     # a PATH without claude
-    for t in bash sh env timeout jq perl sed awk grep cut sort tr find ls cat rm mkdir mv cp touch stat date sleep chmod id wc basename dirname uname flock tail head mktemp printf kill uniq; do
-        p=$(command -v "$t" 2>/dev/null) && case "$p" in /*) ln -sf "$p" "$CHILD30/$t" ;; esac
-    done
-    LOG30=data/close-compact-log.tsv
+chmod +x "$FT30/claude"
+CHILD30=$(mktemp -d "$TMP/cp30.XXXXXX")     # a PATH without claude
+for t in bash sh env timeout jq perl sed awk grep cut sort tr find ls cat rm mkdir mv cp touch stat date sleep chmod id wc basename dirname uname flock tail head mktemp printf kill uniq; do
+    p=$(command -v "$t" 2>/dev/null) && case "$p" in /*) ln -sf "$p" "$CHILD30/$t" ;; esac
+done
+LOG30=data/close-compact-log.tsv
+
+# A world as an interactive session left it: the launch folder, a transcript
+# in the project folder named for it, a login, and the stub run.
+w30() {  # TOKENS AGE_SECONDS [MODEL] [SECONDS_THE_ANSWER_TOOK] -> the world
+    local w slug t iso
+    w=$(world); mkdir -p "$w/work/sub" "$w/stub"
+    slug=$(printf '%s' "$w/work" | sed 's/[^A-Za-z0-9]/-/g')
+    mkdir -p "$w/cfg/projects/$slug"
+    cp "$FT30/claude" "$w/stub/claude"
+    printf '%s\n' "$w/cfg/projects/$slug/$UUID.jsonl" > "$w/stub/transcript"
+    printf '%s\n' "$UUID" > "$w/stub/sid"; printf '%s\n' "$BIN" > "$w/stub/bin"
+    t=$(( $(date +%s) - $2 ))
+    iso=$(perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%S.250Z", gmtime($ARGV[0]))' "$t")
+    isa=$(perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%S.250Z", gmtime($ARGV[0] + $ARGV[1]))' "$t" "${4:-1}")
+    { jq -cn --arg c "$w/work" --arg t "$iso" '{type:"user",isSidechain:false,cwd:$c,timestamp:$t,message:{content:"go"}}'
+      # The request goes out at $iso and its answer is written a second later.
+      [ -n "${NOROW30:-}" ] || jq -cn --arg t "$iso" '{type:"api-request",timestamp:$t,querySource:"repl_main_thread",
+          cacheControl:[{path:["system",1],value:{type:"ephemeral",ttl:"1h",scope:"global"}},{path:["messages",1,"content",8],value:{type:"ephemeral",ttl:"1h"}}]}'
+      jq -cn --arg t "$isa" --arg m "${3:-claude-opus-5-5}" --argjson n "$1" '{type:"assistant",isSidechain:false,timestamp:$t,
+          message:{model:$m,usage:{input_tokens:10,cache_creation_input_tokens:1000,cache_read_input_tokens:($n-1010),output_tokens:50}}}'
+      printf '{"type":"cost-state","totalCostUSD":1.0}\n'
+    } > "$(cat "$w/stub/transcript")"
+    mklogin "$w" a@example.com
+    printf '%s\n' "$w"
+}
+# The SessionEnd hook of an interactive session: payload on stdin.
+close30() {  # WORLD REASON [VAR=VAL ...]
+    local w=$1 r=$2; shift 2
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"SessionEnd","reason":"%s"}' \
+        "$UUID" "$(cat "$w/stub/transcript")" "${CWD30:-$w/work}" "$r" \
+        | sess "$w" PATH="$w/stub:$PATH" CLAUDE_CODE_ENTRYPOINT=cli TMUX=/tmp/none,1,0 TMUX_PANE=%9 SESSION_CLOSE_COMPACT_DELAY=1 \
+              SESSION_CLOSE_COMPACT_LATEST=4 SESSION_CLOSE_COMPACT_LIMIT=60 "$@" -- --session-end
+}
+lines30() { if [ -f "$1" ]; then grep -c . "$1" || true; else echo 0; fi; }   # WORLD/FILE -> its line count
+wait30() {  # WORLD LINES [SECONDS] -> waits for that many log lines
+    local w=$1 n=$2 i=0 max=$(( ${3:-20} * 5 ))
+    while [ "$(lines30 "$w/$LOG30")" -lt "$n" ] && [ "$i" -lt "$max" ]; do sleep 0.2; i=$(( i + 1 )); done
+}
+row30() {  # WORLD -> "event<TAB>reason" of the last log row
+    [ -f "$1/$LOG30" ] && awk -F'\t' 'END { print $3 "\t" $4 }' "$1/$LOG30"
+}
+detail30() { [ -f "$1/$LOG30" ] && awk -F'\t' 'END { print $5 }' "$1/$LOG30"; }
+calls30() { lines30 "$1/stub/argv"; }
+
+sec_case30() {
+echo "--- case 30: a session closed holding a large context is compacted in the background ---"
+
+if ! have jq || ! have perl; then
+    skip "case 30: close compaction" "needs jq and perl"
+else
 
     report "on 200000 3000 3420 600 yes" \
         "$(probe 'printf "%s %s %s %s %s " "$SESSION_CLOSE_COMPACT" "$SESSION_CLOSE_COMPACT_FLOOR" "$SESSION_CLOSE_COMPACT_DELAY" "$SESSION_CLOSE_COMPACT_LATEST" "$SESSION_CLOSE_COMPACT_LIMIT"
                 if [ "$SESSION_CLOSE_COMPACT_DELAY" -lt "$SESSION_CLOSE_COMPACT_LATEST" ] && [ "$SESSION_CLOSE_COMPACT_LATEST" -lt 3600 ]; then echo yes; else echo no; fi')" \
         "case 30 [defaults]: on, a 200,000-token floor, a start 50 minutes after the last request and no later than 57, a 10-minute run, all inside the hour"
 
-    # A world as an interactive session left it: the launch folder, a transcript
-    # in the project folder named for it, a login, and the stub run.
-    w30() {  # TOKENS AGE_SECONDS [MODEL] [SECONDS_THE_ANSWER_TOOK] -> the world
-        local w slug t iso
-        w=$(world); mkdir -p "$w/work/sub" "$w/stub"
-        slug=$(printf '%s' "$w/work" | sed 's/[^A-Za-z0-9]/-/g')
-        mkdir -p "$w/cfg/projects/$slug"
-        cp "$FT30/claude" "$w/stub/claude"
-        printf '%s\n' "$w/cfg/projects/$slug/$UUID.jsonl" > "$w/stub/transcript"
-        printf '%s\n' "$UUID" > "$w/stub/sid"; printf '%s\n' "$BIN" > "$w/stub/bin"
-        t=$(( $(date +%s) - $2 ))
-        iso=$(perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%S.250Z", gmtime($ARGV[0]))' "$t")
-        isa=$(perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%S.250Z", gmtime($ARGV[0] + $ARGV[1]))' "$t" "${4:-1}")
-        { jq -cn --arg c "$w/work" --arg t "$iso" '{type:"user",isSidechain:false,cwd:$c,timestamp:$t,message:{content:"go"}}'
-          # The request goes out at $iso and its answer is written a second later.
-          [ -n "${NOROW30:-}" ] || jq -cn --arg t "$iso" '{type:"api-request",timestamp:$t,querySource:"repl_main_thread",
-              cacheControl:[{path:["system",1],value:{type:"ephemeral",ttl:"1h",scope:"global"}},{path:["messages",1,"content",8],value:{type:"ephemeral",ttl:"1h"}}]}'
-          jq -cn --arg t "$isa" --arg m "${3:-claude-opus-5-5}" --argjson n "$1" '{type:"assistant",isSidechain:false,timestamp:$t,
-              message:{model:$m,usage:{input_tokens:10,cache_creation_input_tokens:1000,cache_read_input_tokens:($n-1010),output_tokens:50}}}'
-          printf '{"type":"cost-state","totalCostUSD":1.0}\n'
-        } > "$(cat "$w/stub/transcript")"
-        mklogin "$w" a@example.com
-        printf '%s\n' "$w"
-    }
-    # The SessionEnd hook of an interactive session: payload on stdin.
-    close30() {  # WORLD REASON [VAR=VAL ...]
-        local w=$1 r=$2; shift 2
-        printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"SessionEnd","reason":"%s"}' \
-            "$UUID" "$(cat "$w/stub/transcript")" "${CWD30:-$w/work}" "$r" \
-            | sess "$w" PATH="$w/stub:$PATH" CLAUDE_CODE_ENTRYPOINT=cli TMUX=/tmp/none,1,0 TMUX_PANE=%9 SESSION_CLOSE_COMPACT_DELAY=1 \
-                  SESSION_CLOSE_COMPACT_LATEST=4 SESSION_CLOSE_COMPACT_LIMIT=60 "$@" -- --session-end
-    }
-    lines30() { if [ -f "$1" ]; then grep -c . "$1" || true; else echo 0; fi; }   # WORLD/FILE -> its line count
-    wait30() {  # WORLD LINES [SECONDS] -> waits for that many log lines
-        local w=$1 n=$2 i=0 max=$(( ${3:-20} * 5 ))
-        while [ "$(lines30 "$w/$LOG30")" -lt "$n" ] && [ "$i" -lt "$max" ]; do sleep 0.2; i=$(( i + 1 )); done
-    }
-    row30() {  # WORLD -> "event<TAB>reason" of the last log row
-        [ -f "$1/$LOG30" ] && awk -F'\t' 'END { print $3 "\t" $4 }' "$1/$LOG30"
-    }
-    detail30() { [ -f "$1/$LOG30" ] && awk -F'\t' 'END { print $5 }' "$1/$LOG30"; }
-    calls30() { lines30 "$1/stub/argv"; }
 
     # ── a session that qualifies is compacted, about DELAY after its last request ──
     W30=$(w30 450000 0)
@@ -8602,7 +8688,11 @@ STUB30
     CWD30="$W30/work/sub" close30 "$W30" other >/dev/null; wait30 "$W30" 1
     report "compacted	-" "$(row30 "$W30")" "case 30 [folder]: a session that had moved into a subfolder is still compacted"
     report "cwd=$W30/work guard=1 entry=unset sid=unset tmux=unset/unset" "$(cat "$W30/stub/env")" "case 30 [folder]: ... from its launch folder"
+fi
+}
 
+sec_case30_timing() {
+if have jq && have perl; then
     # ── when it starts is set by the last request, not by the close ───────────
     # Two sessions closed together with DELAY 30 and LATEST 60. The first made its
     # last request 20 s ago, so it is due 10 s after the close: counted from the
@@ -8652,40 +8742,53 @@ STUB30
     report "skipped	cache lifetime 5m" "$(row30 "$W6")" "case 30 [lifetime]: ... and so is one whose markers carry no lifetime, which is the default five minutes"
     report 0 "$(( $(calls30 "$W5") + $(calls30 "$W6") ))" "case 30 [lifetime]: ... and claude is not run"
     report "compacted	-" "$(row30 "$WN")" "case 30 [lifetime]: a transcript with no request rows says nothing of it and is compacted"
+fi
+}
 
+sec_case30_wake() {
+if have jq && have perl; then
     # ── decided when the waiter wakes ─────────────────────────────────────────
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     printf 'SESSION_CLOSE_COMPACT=off\n' > "$W30/cfg/session.conf"; chmod 600 "$W30/cfg/session.conf"
     wait30 "$W30" 1
     report "skipped	switched off" "$(row30 "$W30")" "case 30 [off]: turned off while the waiter slept, it does nothing, and says so"
     report 0 "$(calls30 "$W30")" "case 30 [off]: ... and claude is not run"
+fi
+}
 
+sec_case30_wake_off() {
+if have jq && have perl; then
     # A session whose automatic compaction was switched off (`session autocompact off`) is not compacted after its close either.
     W30=$(w30 450000 0); mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID"
     close30 "$W30" other >/dev/null; wait30 "$W30" 1
     report "skipped	automatic compaction off for this session" "$(row30 "$W30")" "case 30 [session off]: a session switched off is left alone, and the row says why"
     report 0 "$(calls30 "$W30")" "case 30 [session off]: ... and claude is not run"
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID"
     wait30 "$W30" 1
     report "skipped	automatic compaction off for this session" "$(row30 "$W30")" "case 30 [session off]: ... also when it is switched off while the waiter sleeps"
     W30=$(w30 450000 0); mkdir -p "$W30/cfg/.session-compact-off"; : > "$W30/cfg/.session-compact-off/$UUID2"
     close30 "$W30" other >/dev/null; wait30 "$W30" 1
     report "compacted	-" "$(row30 "$W30")" "case 30 [session off]: another session's marker does not stop it"
+fi
+}
 
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+sec_case30_open() {
+if have jq && have perl; then
+    # ── a session open again, worked in since, or moved on ────────────────────
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     jq -cn --argjson p "$$" --arg s "$UUID" '{pid:$p,sessionId:$s,kind:"interactive",entrypoint:"cli"}' > "$W30/cfg/sessions/$$.json"
     wait30 "$W30" 1
     case "$(row30 "$W30")" in "skipped	open again in process $$") r=yes ;; *) r=no ;; esac
     report yes "$r" "case 30 [open]: a session open again in any process is left alone"
     report 0 "$(calls30 "$W30")" "case 30 [open]: ... and claude is not run"
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     jq -cn --argjson p 2999999 --arg s "$UUID" '{pid:$p,sessionId:$s,kind:"interactive"}' > "$W30/cfg/sessions/2999999.json"
     jq -cn --argjson p "$$" --arg s "$UUID2" '{pid:$p,sessionId:$s,kind:"interactive"}' > "$W30/cfg/sessions/other.json"
     wait30 "$W30" 1
     report "compacted	-" "$(row30 "$W30")" "case 30 [open]: a record of a dead process, or of another session, does not count"
 
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     # The waiter names itself in its state file once it has read the transcript.
     i=0; while [ ! -e "$W30/data/sessions/$UUID.closecompact" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$(( i + 1 )); done
     nt=$(perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%S.500Z", gmtime(time + 1))')
@@ -8695,12 +8798,12 @@ STUB30
     wait30 "$W30" 1
     report "skipped	further work since the close" "$(row30 "$W30")" "case 30 [work]: a session that was worked in since the close is left alone"
 
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     mklogin "$W30" b@example.com
     wait30 "$W30" 1
     report "skipped	login changed" "$(row30 "$W30")" "case 30 [login]: a box on another login than at the close is left alone: the cache is the old login's"
 
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     rm -rf "$W30/work"
     wait30 "$W30" 1
     case "$(row30 "$W30")" in "skipped	folder gone: $W30/work") r=yes ;; *) r=no ;; esac
@@ -8717,25 +8820,33 @@ STUB30
     close30 "$W30" other >/dev/null; wait30 "$W30" 1
     report "skipped	last event was a compaction" "$(row30 "$W30")" "case 30 [compacted]: a session whose last event was a compaction does not qualify"
     report 0 "$(calls30 "$W30")" "case 30 [compacted]: ... and claude is not run"
+fi
+}
 
+sec_case30_supersede() {
+if have jq && have perl; then
     # ── a newer close supersedes the waiter of an older one ───────────────────
     W30=$(w30 450000 0)
-    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
-    sleep 1
-    close30 "$W30" prompt_input_exit SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
+    wait_exists "$W30/data/sessions/$UUID.closecompact"
+    close30 "$W30" prompt_input_exit SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     wait30 "$W30" 1; sleep 3
     report 1 "$(lines30 "$W30/$LOG30")" "case 30 [supersede]: two closes of one session compact it once"
     report 1 "$(calls30 "$W30")" "case 30 [supersede]: ... and run claude once"
     # A newer close that does not qualify withdraws the older waiter's claim as well.
     W30=$(w30 450000 0)
-    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
-    sleep 1
+    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
+    wait_exists "$W30/data/sessions/$UUID.closecompact"
     { cat "$(cat "$W30/stub/transcript")"; printf '{"type":"system","subtype":"compact_boundary","uuid":"b0","timestamp":"2026-01-01T00:00:00.000Z","compactMetadata":{"preTokens":1,"postTokens":1}}\n'; } > "$W30/t.tmp"
     mv "$W30/t.tmp" "$(cat "$W30/stub/transcript")"
-    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
-    sleep 5
+    close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
+    sleep 6
     report 0 "$(calls30 "$W30")" "case 30 [supersede]: a newer close that does not qualify leaves the older waiter nothing to do"
+fi
+}
 
+sec_case30_never() {
+if have jq && have perl; then
     # ── what never starts a waiter ────────────────────────────────────────────
     QW=()
     q30() {  # LABEL WORLD (the hook is run by the caller)
@@ -8767,7 +8878,11 @@ STUB30
                 report "0 0" "$(calls30 "$W") $(lines30 "$W/$LOG30")" "case 30 [skip]: $l: no waiter, nothing is run, nothing is logged" ;;
         esac
     done
+fi
+}
 
+sec_case30_run() {
+if have jq && have perl; then
     # ── the run ───────────────────────────────────────────────────────────────
     W30=$(w30 450000 0); printf fail > "$W30/stub/mode"
     close30 "$W30" other >/dev/null; wait30 "$W30" 1
@@ -8821,7 +8936,7 @@ STUB30
     report "skipped	launch folder unknown" "$(row30 "$W30")" "case 30 [folder]: no recorded folder that the transcript is filed under: skipped at the close, and said"
     report 0 "$(calls30 "$W30")" "case 30 [folder]: ... and claude is not run"
 
-    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=3 SESSION_CLOSE_COMPACT_LATEST=9 >/dev/null
+    W30=$(w30 450000 0); close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
     i=0; while [ ! -e "$W30/data/sessions/$UUID.closecompact" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$(( i + 1 )); done
     rm -f "$(cat "$W30/stub/transcript")"
     wait30 "$W30" 1
@@ -8857,7 +8972,11 @@ STUB30
     wait30 "$W30" 1 20
     case "$(row30 "$W30")" in "stopped	over the 5s limit") r=yes ;; *) r=no ;; esac
     report yes "$r" "case 30 [own record]: the run's own presence record does not stop it: only the limit does"
+fi
+}
 
+sec_case30_logs() {
+if have jq && have perl; then
     # ── the run leaves the logs as they were ──────────────────────────────────
     W30=$(w30 450000 0); printf 1 > "$W30/stub/hooks"
     close30 "$W30" prompt_input_exit >/dev/null; wait30 "$W30" 1; sleep 2
