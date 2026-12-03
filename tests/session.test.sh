@@ -39,7 +39,18 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 TMP=$(mktemp -d)
 FH="$TMP/home"; mkdir -p "$FH"
-trap 'rm -rf "$TMP"' EXIT
+
+# A case can leave a process outside the suite's process groups: the notifier
+# the CLI detaches, a stub that hangs on purpose. Whatever still runs with the
+# scratch tree on its command line goes, with what it started, before the tree.
+reap_strays() {
+    local p
+    for p in $(pgrep -f "$TMP/"); do
+        pkill -P "$p"
+        kill "$p" 2>/dev/null || true   # it may have ended since pgrep saw it
+    done
+}
+trap 'reap_strays; chmod -R u+rwX "$TMP"; rm -rf "$TMP"' EXIT   # a case cut short may leave a directory read-only
 
 # Waits up to TENTHS tenths of a second (default 10 s) for a path to exist.
 wait_exists() {  # PATH [TENTHS]
