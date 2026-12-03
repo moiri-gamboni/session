@@ -7751,6 +7751,9 @@ FAKETMUX27
     TR27="$W27/transcript.jsonl"
     # The PreCompact payload as captured from Claude Code 2.1.301.
     PAYLOAD27=$(printf '{"session_id":"%s","transcript_path":"%s","cwd":"/w","prompt_id":"p1","hook_event_name":"PreCompact","trigger":"auto","custom_instructions":null}' "$UUID" "$TR27")
+    # A subagent's, as captured from Claude Code 2.1.335: the parent's session id
+    # and transcript, and the subagent's own agent_id and agent_type.
+    PAYLOADSUB27=$(printf '{"session_id":"%s","transcript_path":"%s","cwd":"/w","prompt_id":"p1","agent_id":"aea1bc459afca0fd2","agent_type":"general-purpose","hook_event_name":"PreCompact","trigger":"auto","custom_instructions":null}' "$UUID" "$TR27")
 
     # A transcript whose last request carried TOTAL tokens of context, then a
     # tool result of TAIL bytes that no request has measured yet. The row shapes
@@ -7779,6 +7782,7 @@ FAKETMUX27
         printf '%s' "$PAYLOAD27" | sess "$W27" PATH="$FT27:$PATH" TMUX_PANE=%14 SESSION_NOW="$NOW27" \
             SESSION_ATTEND_TAIL=10 SESSION_ATTEND_GRACE=300 "$@" -- --compact-gate 2>/dev/null
     }
+    gatesub27() { PAYLOAD27=$PAYLOADSUB27 gate27 "$@"; }   # the same, from a subagent
     row27() { awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W27/data/turn-log.tsv"; }
 
     # The hold.
@@ -7824,9 +7828,10 @@ FAKETMUX27
         "case 27 [unattended]: a host without tmux has no one to hold for"
     report "h	allow-unattended	p1" "$(row27)" "case 27 [unattended]: ... and the row says so"
 
-    # A subagent's compaction arrives with the parent's session id and no agent
-    # field, so an open subagent makes any compaction ambiguous. It is the
-    # subagent's only when the main conversation is not at its own ceiling.
+    # Claude Code 2.1.301 sent a subagent's compaction with the parent's session
+    # id and no agent field, so an open subagent makes any compaction of an
+    # attended session ambiguous. It is the subagent's only when the main
+    # conversation is not at its own ceiling.
     open27() { printf '%s\t%s\ta\t-\tExplore\tag1\n' "$(( NOW27 - ${1:-60} ))" "${2:-$UUID}" >> "$W27/data/turn-log.tsv"; }
     reset27; open27; mk27 600000; ctx27 600000 1000000 967000
     out=$(gate27)
@@ -7856,6 +7861,16 @@ FAKETMUX27
     reset27; open27
     printf '%s\t%s\tz\t-\tExplore\tag1\n' "$(( NOW27 - 30 ))" "$UUID" >> "$W27/data/turn-log.tsv"
     report block "$(gate27 | jq -r '.decision')" "case 27 [subagent]: a finished subagent no longer excuses the hold"
+
+    # Since 2.1.335 a subagent's payload says whose it is, and nothing is guessed.
+    reset27
+    out=$(gatesub27)
+    report "" "$out" "case 27 [agent]: a payload that names an agent is that subagent's compaction: let through, though the main conversation is past its ceiling"
+    report "h	allow-subagent	p1" "$(row27)" "case 27 [agent]: ... and the row says so"
+    reset27; clients27 %14 301
+    report "h	allow-subagent	p1" "$(gatesub27 >/dev/null; row27)" "case 27 [agent]: ... also when nobody is attending"
+    reset27
+    report "h	allow-subagent	p1" "$(gatesub27 SESSION_COMPACT_HOLD=off >/dev/null; row27)" "case 27 [agent]: ... and under SESSION_COMPACT_HOLD=off"
 
     # What cannot be read is not a reason to hold.
     for bad in "" "not json" '{"hook_event_name":"PreCompact","trigger":"auto"}'; do
@@ -7917,17 +7932,23 @@ FAKEJQ27
     reset27; off27 "$UUID2"; clients27 %14 301
     report "" "$(gate27)" "case 27 [off]: ... and an unattended one to Claude Code"
 
-    # A subagent's compaction carries the parent's session id: let through while
-    # the main conversation is short of its ceiling, as for the attended hold.
+    # A subagent's own compaction names its agent, so a payload without one is the
+    # main conversation's whatever subagents are open and whatever ceiling the
+    # status line publishes: 967,000 when no window is set, which the main
+    # conversation's compaction never waits for.
+    reset27; off27; open27; mk27 400000; ctx27 400000 1000000 967000
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: a running subagent does not let the main conversation's compaction through"
+    report 1 "$(rows27)" "case 27 [off]: ... and the hold has no row of its own (the one there is the open subagent's)"
     reset27; off27; open27; mk27 300000; ctx27 300000 1000000 367000
-    out=$(gate27)
-    report "" "$out" "case 27 [off]: a subagent is running and the main conversation is short of its ceiling: the compaction is the subagent's"
-    report "h	allow-subagent	p1" "$(row27)" "case 27 [off]: ... and the row says so"
-    reset27; off27; open27; mk27 500000; ctx27 500000 1000000 367000
-    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: ... but past that ceiling it is the main conversation's, and is held"
-    report 1 "$(rows27)" "case 27 [off]: ... with no row of its own (the one there is the open subagent's)"
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: ... nor when the main conversation is short of its own ceiling"
     reset27; off27; open27; rm -f "$W27/data/sessions/$UUID.ctx"
-    report "h	allow-unknown	p1" "$(gate27 >/dev/null; row27)" "case 27 [off]: a running subagent and no ceiling: the two cannot be distinguished, let through"
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: ... nor when no figures are published"
+    reset27; off27; open27; mk27 400000; ctx27 400000 1000000 967000
+    out=$(gatesub27)
+    report "" "$out" "case 27 [off]: a payload that names an agent is the subagent's compaction, which is let through"
+    report "h	allow-subagent	p1" "$(row27)" "case 27 [off]: ... and the row says so"
+    reset27; off27; mid27
+    report "h	allow-subagent	p1" "$(gatesub27 >/dev/null; row27)" "case 27 [off]: ... with no subagent row open either"
 
     # The full window: a switched-off session is still compacted where Claude
     # Code would compact one whose auto-compact window is the model's whole

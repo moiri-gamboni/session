@@ -2492,35 +2492,42 @@ fi
 # anyone is attending it, and its holds leave no row and no hold marker: this
 # fires before every request past the ceiling, so a row each would bloat the
 # log every other mode scans. The hold ends where Claude Code would compact a
-# session whose auto-compact window is the model's whole window, 33,000 tokens
-# short of it, less the 3,000 of margin the PostToolBatch stop also keeps: there
-# the compaction runs (verdict allow-full), so the conversation is never refused
-# as too long. SESSION_COMPACT_HOLD=off leaves
-# the attended hold out, so that the gate can be wired for those sessions alone.
+# session whose auto-compact window is the model's whole window: 33,000 tokens
+# short of it, less the 3,000 of margin the PostToolBatch stop also keeps. There
+# the compaction runs (verdict allow-full), ahead of the point where Claude Code
+# refuses a request as too long, whenever the gate can measure the context.
+# SESSION_COMPACT_HOLD=off leaves the attended hold out, so that the gate can be
+# wired for those sessions alone.
 #
 # Claude Code shows nothing for a blocked auto compaction (the reason reaches
-# only its debug log), so a hold leaves the marker the status line shows until
-# the next PostCompact or prompt clears it. The turn is normally stopped before
-# it gets here (--post-tool-batch); what reaches this gate is a prompt sent
-# when the context is already past the ceiling. It is held however full the
-# context is: a request Claude Code then refuses as too long ("Prompt is too
-# long", at the window less 23,000) fails that turn, and /compact and the
-# rewind menu still work from there.
+# only its debug log), so a hold of an attended session leaves the marker the
+# status line shows until the next PostCompact or prompt clears it. The turn is
+# normally stopped before it gets here (--post-tool-batch); what reaches this
+# gate is a prompt sent when the context is already past the ceiling. An
+# attended session is held however full the context is: a request Claude Code
+# then refuses as too long ("Prompt is too long", at the window less 23,000)
+# fails that turn, and /compact and the rewind menu still work from there.
 #
 # PreCompact fires before every request once past the ceiling. A subagent's
-# compaction arrives as trigger "auto" with the parent's session id and no agent
-# field (measured on 2.1.301), so with a subagent of the session running any
-# compaction is ambiguous. It is the subagent's when the main conversation is
-# not at its own ceiling, and the main one's when it is, and that one is held:
-# it is the case most worth holding.
+# compaction arrives as trigger "auto" with the parent's session id and
+# transcript and, on Claude Code 2.1.335, its own agent_id and agent_type; the
+# main conversation's payload has neither. A payload that names an agent is let
+# through whoever's session it is. Without the field (2.1.301 sent none) an open
+# subagent of an attended session makes any compaction ambiguous: it is the
+# subagent's when the main conversation is not at its own ceiling, and the main
+# one's when it is, and that one is held, the case most worth holding. A
+# switched-off session runs no such test: without an agent_id the compaction is
+# the main conversation's, whatever subagents are open, so on a Claude Code that
+# sends none its subagents are held along with it.
 if [ "${1:-}" = --compact-gate ]; then
   # What it answers: hold (the attended hold), hold-off (the session is switched
   # off), allow-full (switched off, but its context has reached the model's
   # window less the 33,000 Claude Code keeps) or allow-<why>.
-  gate_verdict() {  # SID TRANSCRIPT TRIGGER
-    local sid=$1 tp=$2 trig=$3 held=hold ptok="" pwin="" ceil="" ctx full
+  gate_verdict() {  # SID TRANSCRIPT TRIGGER AGENT_ID
+    local sid=$1 tp=$2 trig=$3 agent=$4 held=hold ptok="" pwin="" ceil="" ctx full
     local margin=3000 slack=50000 subagent_max_age=7200
     [ "$trig" = auto ] || { echo allow-manual; return; }
+    case "$agent" in ''|-) ;; *) echo allow-subagent; return ;; esac
     [ -r "$snapdir/$sid.ctx" ] && read -r ptok pwin ceil < "$snapdir/$sid.ctx"
     if [ -e "$SESSION_CFG/.session-compact-off/$sid" ]; then
       held=hold-off
@@ -2530,7 +2537,7 @@ if [ "${1:-}" = --compact-gate ]; then
       compact_attended || { echo allow-unattended; return; }
     fi
     # A start with no stop older than subagent_max_age is a subagent that died.
-    if [ -s "$tlog" ] && awk -F'\t' -v sid="$sid" -v now="$(now_epoch)" -v max="$subagent_max_age" '
+    if [ "$held" = hold ] && [ -s "$tlog" ] && awk -F'\t' -v sid="$sid" -v now="$(now_epoch)" -v max="$subagent_max_age" '
          $2 == sid && $3 == "a" { running[$6] = $1 }
          $2 == sid && $3 == "z" { delete running[$6] }
          END { for (a in running) if (now - running[a] <= max) exit 0; exit 1 }' "$tlog"; then
@@ -2557,13 +2564,13 @@ if [ "${1:-}" = --compact-gate ]; then
   }
 
   . "$SESSION_HOME/lib/compact.sh"
-  gsid="-"; gtp="-"; gpid="-"; gtrig="-"
+  gsid="-"; gtp="-"; gpid="-"; gtrig="-"; gagent="-"
   if [ ! -t 0 ]; then
-    IFS=$'\t' read -r gsid gtp gpid gtrig < <(jq -r \
-      '[(.session_id//"-"),(.transcript_path//"-"),(.prompt_id//"-"),(.trigger//"-")]|@tsv' || true) || true
+    IFS=$'\t' read -r gsid gtp gpid gtrig gagent < <(jq -r \
+      '[(.session_id//"-"),(.transcript_path//"-"),(.prompt_id//"-"),(.trigger//"-"),(.agent_id//"-")]|@tsv' || true) || true
   fi
   [ -n "${gsid:-}" ] && [ "$gsid" != "-" ] || exit 0
-  verdict=$(gate_verdict "$gsid" "$gtp" "$gtrig") || verdict=allow-unknown
+  verdict=$(gate_verdict "$gsid" "$gtp" "$gtrig" "${gagent:-}") || verdict=allow-unknown
   case "$verdict" in hold|hold-off|allow-*) ;; *) verdict=allow-unknown ;; esac
   if [ "$verdict" = hold-off ]; then
     printf '{"decision": "block", "reason": "Automatic compaction is switched off for this session (session autocompact on turns it back on)."}\n'
