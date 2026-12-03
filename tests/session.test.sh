@@ -8676,12 +8676,13 @@ else
 
     # ── a session that qualifies is compacted, about DELAY after its last request ──
     W30=$(w30 450000 0)
-    t0=$(date +%s)
+    # In milliseconds: whole seconds would count a hook that took one and a bit as two.
+    t0=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
     out=$(close30 "$W30" prompt_input_exit); rc=$?
-    t1=$(date +%s)
+    t1=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
     report 0 "$rc" "case 30 [close]: the hook exits 0"
     report "" "$out" "case 30 [close]: ... prints nothing"
-    report 1 "$(( t1 - t0 < 2 ? 1 : 0 ))" "case 30 [close]: ... and returns at once, inside its two seconds"
+    report 1 "$(( t1 - t0 < 2000 ? 1 : 0 ))" "case 30 [close]: ... and returns at once, inside its two seconds"
     report 1 "$(awk -F'\t' '$3 == "x"' "$W30/data/turn-log.tsv" | grep -c .)" "case 30 [close]: the session-end row is still logged"
     wait30 "$W30" 1
     report "compacted	-" "$(row30 "$W30")" "case 30 [compacted]: one log row, compacted"
@@ -8858,7 +8859,7 @@ if have jq && have perl; then
     { cat "$(cat "$W30/stub/transcript")"; printf '{"type":"system","subtype":"compact_boundary","uuid":"b0","timestamp":"2026-01-01T00:00:00.000Z","compactMetadata":{"preTokens":1,"postTokens":1}}\n'; } > "$W30/t.tmp"
     mv "$W30/t.tmp" "$(cat "$W30/stub/transcript")"
     close30 "$W30" other SESSION_CLOSE_COMPACT_DELAY=5 SESSION_CLOSE_COMPACT_LATEST=11 >/dev/null
-    sleep 6
+    sleep 9   # four seconds past the older waiter's wake
     report 0 "$(calls30 "$W30")" "case 30 [supersede]: a newer close that does not qualify leaves the older waiter nothing to do"
 fi
 }
