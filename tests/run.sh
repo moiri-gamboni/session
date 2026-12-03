@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Runs every session suite: bash tests/run.sh
+# Runs every session suite: bash tests/run.sh [--serial]
 #
-# Each *.test.sh beside this runner, with this machine's bash and tools, its
-# full output printed as it runs, then a summary. Exit status is non-zero if
-# any suite fails. That the shipped scripts stay bash 3.2 clean is checked by
-# case 1's lint in session.test.sh, not by running a second shell.
+# Each *.test.sh beside this runner, with this machine's bash and tools, then a
+# summary. The suites run side by side and each prints its full output, unmixed,
+# in file order as it finishes; the bash suites also run their own sections side
+# by side (tests/sections.sh: SESSION_TEST_JOBS bounds how many, default the
+# number of CPUs). --serial runs the suites one after another, each printed as it
+# runs, and the sections one after another too. Exit status is non-zero if any
+# suite fails. That the shipped scripts stay bash 3.2 clean is checked by case 1's
+# lint in session.test.sh, not by running a second shell.
 set -uo pipefail
 
+serial=0
 case "${1:-}" in
     '') ;;
-    -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --serial) serial=1 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1 (try --help)" >&2; exit 2 ;;
 esac
 
@@ -26,10 +32,9 @@ summary=""
 TMPOUT=$(mktemp -d)
 trap 'rm -rf "$TMPOUT"' EXIT
 
-for suite in $suites; do
-    echo "===== $suite ($(bash --version | sed -n '1p')) ====="
-    bash "$SUITE_DIR/$suite" 2>&1 | tee "$TMPOUT/$suite"
-    rc=${PIPESTATUS[0]}
+# One suite's result: its summary line, then the table row.
+report_suite() {  # suite rc
+    local suite=$1 rc=$2 line
     line=$(grep -E '^[0-9]+ passed, [0-9]+ failed' "$TMPOUT/$suite" | sed -n '$p')
     [ -n "$line" ] || line="no summary line — the suite died early"
     if [ "$rc" = 0 ]; then
@@ -40,8 +45,45 @@ for suite in $suites; do
         summary="$summary$(printf '  %-22s FAIL  (exit %s) %s' "$suite" "$rc" "$line")
 "
     fi
-    echo
-done
+}
+
+if [ "$serial" = 1 ]; then
+    export SESSION_TEST_JOBS=1
+    for suite in $suites; do
+        echo "===== $suite ($(bash --version | sed -n '1p')) ====="
+        bash "$SUITE_DIR/$suite" 2>&1 | tee "$TMPOUT/$suite"
+        report_suite "$suite" "${PIPESTATUS[0]}"
+        echo
+    done
+else
+    # Each suite is a job of its own process group, so an interrupt can stop
+    # what it started: the suite's own handler takes its sections down in turn.
+    pids=""
+    abort() {
+        local p
+        for p in $pids; do kill -TERM -- "-$p"; done
+        wait
+        exit 130
+    }
+    set -m
+    trap abort INT TERM HUP
+    for suite in $suites; do
+        bash "$SUITE_DIR/$suite" > "$TMPOUT/$suite" 2>&1 < /dev/null &
+        pids="$pids $!"
+    done
+    set +m
+    set -- $pids
+    for suite in $suites; do
+        wait "$1"
+        rc=$?
+        shift
+        echo "===== $suite ($(bash --version | sed -n '1p')) ====="
+        cat "$TMPOUT/$suite"
+        report_suite "$suite" "$rc"
+        echo
+    done
+    trap - INT TERM HUP
+fi
 
 echo "===== summary ====="
 printf '%s' "$summary"
