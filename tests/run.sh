@@ -3,19 +3,22 @@
 #
 # Each *.test.sh beside this runner, with this machine's bash and tools, then a
 # summary. The suites run side by side and each one's full output is printed
-# unmixed, the suites in alphabetical order. The bash suites also run their own
-# sections side by side (tests/sections.sh: SESSION_TEST_JOBS bounds how many,
-# default the number of CPUs). --serial runs the suites one after another, each
-# printed as it runs, and the sections one after another too. Exit status is
-# non-zero if any suite fails. That the shipped scripts stay bash 3.2 clean is
-# checked by case 1's lint in session.test.sh, not by running a second shell.
+# unmixed, the suites in alphabetical order, except that plugin.test.sh runs
+# first, alone: the engine it runs times each test out after five seconds of
+# real time, which the other suites' load stretches past. The bash suites also
+# run their own sections side by side (tests/sections.sh: SESSION_TEST_JOBS
+# bounds how many, default twice the number of CPUs). --serial runs the suites
+# one after another, each printed as it runs, and the sections one after
+# another too. Exit status is non-zero if any suite fails. That the shipped
+# scripts stay bash 3.2 clean is checked by case 1's lint in session.test.sh,
+# not by running a second shell.
 set -uo pipefail
 
 serial=0
 case "${1:-}" in
     '') ;;
     --serial) serial=1 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1 (try --help)" >&2; exit 2 ;;
 esac
 
@@ -67,16 +70,30 @@ else
     }
     set -m
     trap abort INT TERM HUP
+    alone=plugin.test.sh
+    alone_rc=0
+    if [ -f "$SUITE_DIR/$alone" ]; then
+        bash "$SUITE_DIR/$alone" > "$TMPOUT/$alone" 2>&1 < /dev/null &
+        pids=$!
+        wait "$pids"
+        alone_rc=$?
+        pids=""
+    fi
     for suite in $suites; do
+        [ "$suite" = "$alone" ] && continue
         bash "$SUITE_DIR/$suite" > "$TMPOUT/$suite" 2>&1 < /dev/null &
         pids="$pids $!"
     done
     set +m
     set -- $pids
     for suite in $suites; do
-        wait "$1"
-        rc=$?
-        shift
+        if [ "$suite" = "$alone" ]; then
+            rc=$alone_rc
+        else
+            wait "$1"
+            rc=$?
+            shift
+        fi
         echo "===== $suite ($(bash --version | sed -n '1p')) ====="
         cat "$TMPOUT/$suite"
         report_suite "$suite" "$rc"
