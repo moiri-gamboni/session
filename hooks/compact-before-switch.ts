@@ -109,7 +109,16 @@ export const register = (on: On, loop: MainLoop) => {
     // 0 while there is no file, so a marker first written after the session
     // started counts as new.
     const mtime = (path: string) => $.fs.stat(path).then((s) => s.mtimeMs, () => 0)
-    const switchedOff = async () => (await mtime(`${cfg}/${OFF_DIR}/${await $.session.id()}`)) !== 0
+    // A session whose id cannot be read counts as not switched off: the switch is
+    // a person's wish, and a throw here would leave a turn this module stopped
+    // for a compaction never continued.
+    const switchedOff = async () => {
+      try {
+        return (await mtime(`${cfg}/${OFF_DIR}/${await $.session.id()}`)) !== 0
+      } catch {
+        return false
+      }
+    }
     let seen = await mtime(markerPath)
     let lastKey = ''
     let pending: Soon | undefined

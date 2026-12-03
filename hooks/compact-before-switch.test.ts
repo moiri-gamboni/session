@@ -36,6 +36,7 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<stri
     // The engine rejecting a call outright, as a hook's deny or a changed API would.
     submitThrows: false,
     usageThrows: false,
+    idThrows: false,
     compacts: [] as string[],
     stats: [] as string[],
     submits: [] as string[],
@@ -51,7 +52,10 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<stri
     const text = files[e.path]?.text
     return text !== undefined ? { value: text } : { deny: 'ENOENT' }
   })
-  on('session.id', () => ({ value: SID }))
+  on('session.id', () => {
+    if (w.idThrows) throw new Error('no id')
+    return { value: SID }
+  })
   on('session.usage', () => {
     if (w.usageThrows) throw new Error('no usage')
     return {
@@ -636,6 +640,21 @@ test('a session switched off between the stopped request and the compaction is c
   await w.clock.advance(10_000)
   expect(w.compacts).toEqual([])
   expect(w.submits).toHaveLength(1)
+})
+
+test('an id the engine cannot give leaves a turn it stopped continued, and the session unmarked', async ($, on) => {
+  const w = world(on)
+  w.tokens = BIG
+  await $.session.start(START)
+  await begin($)
+  write(w, 1000)
+  await w.clock.advance(5000)
+  await step($, 0)
+  w.idThrows = true
+  await end($)
+  await w.clock.advance(10_000)
+  expect(w.submits).toHaveLength(1)
+  expect(w.compacts).toHaveLength(1)
 })
 
 test('the switch is not looked for while no marker is pending', async ($, on) => {
