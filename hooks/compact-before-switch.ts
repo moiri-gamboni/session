@@ -61,8 +61,16 @@ import type { MainLoop } from './main-loop'
 //
 // A rejected or vetoed compaction is logged and not retried: the marker is
 // spent either way, and a stopped turn is continued whatever became of it.
+//
+// A session whose automatic compaction was switched off (`session autocompact
+// off`, which leaves a file named for its id in OFF_DIR) does not qualify: the
+// person asked for no compaction of it but their own. The marker stays pending
+// as it does for any session that does not qualify, so turning it back on
+// before the box moves lets the session compact then. The file is looked for
+// only while a marker is pending, under the id the session has at that moment.
 const MARKER = '.session-switch-soon'
 const SWITCHED = '.session-login-switch'
+const OFF_DIR = '.session-compact-off'
 const POLL_MS = 5000
 const SETTLE_MS = 2000
 const WARM_MS = 60 * 60 * 1000
@@ -101,6 +109,7 @@ export const register = (on: On, loop: MainLoop) => {
     // 0 while there is no file, so a marker first written after the session
     // started counts as new.
     const mtime = (path: string) => $.fs.stat(path).then((s) => s.mtimeMs, () => 0)
+    const switchedOff = async () => (await mtime(`${cfg}/${OFF_DIR}/${await $.session.id()}`)) !== 0
     let seen = await mtime(markerPath)
     let lastKey = ''
     let pending: Soon | undefined
@@ -134,7 +143,8 @@ export const register = (on: On, loop: MainLoop) => {
           pending = undefined
         }
         const tokens = pending === undefined ? 0 : ((await $.session.usage()).context.tokens ?? 0)
-        const qualifies = pending !== undefined && tokens >= floor && (loop.busy || now - loop.endedAt < WARM_MS)
+        const qualifies =
+          pending !== undefined && tokens >= floor && (loop.busy || now - loop.endedAt < WARM_MS) && !(await switchedOff())
         due = qualifies && loop.busy
         if (loop.busy || now - loop.endedAt < SETTLE_MS) return
 

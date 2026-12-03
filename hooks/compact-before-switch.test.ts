@@ -5,6 +5,8 @@ import type { On } from 'claude-code'
 const CFG = '/cfg'
 const MARKER = `${CFG}/.session-switch-soon`
 const SWITCHED = `${CFG}/.session-login-switch`
+const SID = 'a0000000-0000-0000-0000-000000000001'
+const OFF = `${CFG}/.session-compact-off/${SID}`
 const START = { cwd: '/w', surface: 'terminal', isInteractive: true } as const
 const NOW = 1_800_000_000_000
 const HOUR = 3_600_000
@@ -16,8 +18,9 @@ const soon = (reset = NOW / 1000 + 3600) => `login=a@example.com\nto=b@example.c
 
 // The world beneath the module: a clock that moves only when the test moves it,
 // the environment it reads, the files it stats and reads (mtime and text per
-// path, absent: no such file), the context size the session reports, and what
-// the engine does with a compaction, a prompt and a model request.
+// path, absent: no such file), the session's id, the context size the session
+// reports, and what the engine does with a compaction, a prompt and a model
+// request.
 function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<string, string> } = {}) {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, env)
@@ -34,11 +37,13 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<stri
     submitThrows: false,
     usageThrows: false,
     compacts: [] as string[],
+    stats: [] as string[],
     submits: [] as string[],
     logs: [] as string[],
     requests: [] as number[],
   }
   on('fs.stat', ($, e) => {
+    w.stats.push(e.path)
     const file = files[e.path]
     return file ? { value: { kind: 'file', size: 1, mtimeMs: file.mtime, isLink: false } } : { deny: 'ENOENT' }
   })
@@ -46,6 +51,7 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<stri
     const text = files[e.path]?.text
     return text !== undefined ? { value: text } : { deny: 'ENOENT' }
   })
+  on('session.id', () => ({ value: SID }))
   on('session.usage', () => {
     if (w.usageThrows) throw new Error('no usage')
     return {
@@ -561,4 +567,89 @@ test('without CLAUDE_CONFIG_DIR the marker is the one under ~/.claude', async ($
   w.files['/h/.claude/.session-switch-soon'] = { mtime: 1000, text: soon() }
   await w.clock.advance(10_000)
   expect(w.compacts).toHaveLength(1)
+})
+
+// Switching a session's automatic compaction off (`session autocompact off`)
+// leaves a file named for its id in the config directory.
+const off = (w: ReturnType<typeof world>, path = OFF) => {
+  w.files[path] = { mtime: 1000 }
+}
+
+test('a session whose automatic compaction is switched off is not compacted ahead of a switch', async ($, on) => {
+  const w = world(on)
+  await ready($, w)
+  off(w)
+  write(w, 2000)
+  await w.clock.advance(60_000)
+  expect(w.compacts).toEqual([])
+  expect(w.logs).toEqual([])
+})
+
+test('a switched-off session\'s turn is not stopped for a compaction', async ($, on) => {
+  const w = world(on)
+  w.tokens = BIG
+  await $.session.start(START)
+  await begin($)
+  off(w)
+  write(w, 2000)
+  await w.clock.advance(5000)
+  await step($, 0)
+  await step($, 1)
+  expect(w.requests).toEqual([0, 1])
+  await end($)
+  await w.clock.advance(10_000)
+  expect(w.compacts).toEqual([])
+  expect(w.submits).toEqual([])
+})
+
+test('the switch is checked while the marker is pending, so turning it back on lets the session compact then', async ($, on) => {
+  const w = world(on)
+  await ready($, w)
+  off(w)
+  write(w, 2000)
+  await w.clock.advance(30_000)
+  expect(w.compacts).toEqual([])
+  delete w.files[OFF]
+  await w.clock.advance(10_000)
+  expect(w.compacts).toHaveLength(1)
+})
+
+test('another session\'s switch-off does not count', async ($, on) => {
+  const w = world(on)
+  await ready($, w)
+  off(w, `${CFG}/.session-compact-off/a0000000-0000-0000-0000-000000000002`)
+  write(w, 2000)
+  await w.clock.advance(10_000)
+  expect(w.compacts).toHaveLength(1)
+})
+
+test('a session switched off between the stopped request and the compaction is continued without one', async ($, on) => {
+  const w = world(on)
+  w.tokens = BIG
+  await $.session.start(START)
+  await begin($)
+  write(w, 1000)
+  await w.clock.advance(5000)
+  await step($, 0)
+  off(w)
+  await end($)
+  await w.clock.advance(10_000)
+  expect(w.compacts).toEqual([])
+  expect(w.submits).toHaveLength(1)
+})
+
+test('the switch is not looked for while no marker is pending', async ($, on) => {
+  const w = world(on)
+  await ready($, w)
+  await w.clock.advance(60_000)
+  expect(w.stats.filter((path) => path.includes('.session-compact-off'))).toEqual([])
+})
+
+test('without CLAUDE_CONFIG_DIR the switch is the one under ~/.claude', async ($, on) => {
+  const w = world(on, { env: { HOME: '/h' } })
+  await ready($, w)
+  off(w, `/h/.claude/.session-compact-off/${SID}`)
+  w.files['/h/.claude/.session-switch-soon'] = { mtime: 1000, text: soon() }
+  await w.clock.advance(10_000)
+  expect(w.compacts).toEqual([])
 })
