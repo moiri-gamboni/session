@@ -2525,7 +2525,7 @@ if [ "${1:-}" = --compact-gate ]; then
   # window less the 33,000 Claude Code keeps) or allow-<why>.
   gate_verdict() {  # SID TRANSCRIPT TRIGGER AGENT_ID
     local sid=$1 tp=$2 trig=$3 agent=$4 held=hold ptok="" pwin="" ceil="" ctx full
-    local margin=3000 slack=50000 subagent_max_age=7200
+    local margin=3000 subagent_max_age=7200
     [ "$trig" = auto ] || { echo allow-manual; return; }
     case "$agent" in ''|-) ;; *) echo allow-subagent; return ;; esac
     [ -r "$snapdir/$sid.ctx" ] && read -r ptok pwin ceil < "$snapdir/$sid.ctx"
@@ -2547,18 +2547,23 @@ if [ "${1:-}" = --compact-gate ]; then
       set -- $ctx
       [ $(( $1 + $2 / 3 + margin )) -ge "$ceil" ] || { echo allow-subagent; return; }
     fi
-    # The published figures are up to a response behind, so the transcript is
-    # read only once they put the context within the slack of the point where
-    # the model's window is full. Without them the gate cannot tell: hold.
+    # The transcript is read on every decision: the published figure is the last
+    # response's, so a tool result since then, or a request refused as too long,
+    # would leave it behind for good. It stands in only when the transcript's
+    # tail holds no request. Without the window, or with neither figure, the gate
+    # cannot tell: hold.
     if [ "$held" = hold-off ]; then
-      case "$ptok" in ''|*[!0-9]*) echo hold-off; return ;; esac
       case "$pwin" in ''|*[!0-9]*|0) echo hold-off; return ;; esac
       full=$(( pwin - 33000 ))
-      [ $(( ptok + slack )) -ge "$full" ] || { echo hold-off; return; }
       ctx=$(compact_context "$tp")
-      [ -n "$ctx" ] || { echo hold-off; return; }
-      set -- $ctx
-      [ $(( $1 + $2 / 3 + margin )) -ge "$full" ] && { echo allow-full; return; }
+      if [ -n "$ctx" ]; then
+        set -- $ctx
+        ctx=$(( $1 + $2 / 3 ))
+      else
+        case "$ptok" in ''|*[!0-9]*) echo hold-off; return ;; esac
+        ctx=$ptok
+      fi
+      [ $(( ctx + margin )) -ge "$full" ] && { echo allow-full; return; }
     fi
     echo "$held"
   }

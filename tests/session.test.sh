@@ -7900,15 +7900,6 @@ FAKETMUX27
     off27() { mkdir -p "$W27/cfg/.session-compact-off"; : > "$W27/cfg/.session-compact-off/${1:-$UUID}"; }
     rows27() { grep -c . "$W27/data/turn-log.tsv" || true; }
     mid27() { mk27 500000; ctx27 500000 1000000 367000; }   # a context far from the model's window
-    # a jq that notes each call, to show the transcript is read only when it has to be
-    mkdir -p "$FT27/jq"
-    cat > "$FT27/jq/jq" <<FAKEJQ27
-#!/bin/sh
-printf 'jq\n' >> "$FT27/jqcalls"
-exec $(command -v jq) "\$@"
-FAKEJQ27
-    chmod +x "$FT27/jq/jq"
-    jqcalls27() { grep -c . "$FT27/jqcalls" || true; }
 
     reset27; mid27; off27
     out=$(gate27); rc=$?
@@ -7952,9 +7943,11 @@ FAKEJQ27
 
     # The full window: a switched-off session is still compacted where Claude
     # Code would compact one whose auto-compact window is the model's whole
-    # window, 33,000 short of it, with the same 3,000 of margin the subagent
-    # test uses. The published figure is looked at first and the transcript only
-    # when it is within 50,000 of that point.
+    # window, 33,000 short of it, with the same 3,000 of margin the PostToolBatch
+    # stop keeps. The transcript is read on every decision: the published figure
+    # is the last response's, and a tool result since then, or a request refused
+    # as too long, would leave it behind for good.
+    blind27() { jq -cn '{type:"user",isSidechain:false,message:{role:"user",content:[{type:"tool_result",tool_use_id:"t1",content:("x" * 1200000)}]}}' > "$TR27"; }
     reset27; off27; mk27 967000; ctx27 967000 1000000 367000
     out=$(gate27)
     report "" "$out" "case 27 [full]: at the window less 33,000 the compaction is let run"
@@ -7970,22 +7963,33 @@ FAKEJQ27
     report block "$(gate27 | jq -r '.decision')" "case 27 [full]: ... a small one does not tip it"
     reset27; off27; mk27 500000; ctx27 500000 1000000 367000
     report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: a context well short of the window stays held, with no row"
-    reset27; off27; mk27 970000 74000; ctx27 600000 1000000 367000
-    : > "$FT27/jqcalls"; gate27 PATH="$FT27/jq:$FT27:$PATH" >/dev/null
-    report 1 "$(jqcalls27)" "case 27 [full]: a published figure more than 50,000 short of it is enough to hold: only the payload is parsed"
-    reset27; off27; mk27 970000; ctx27 917000 1000000 367000
-    : > "$FT27/jqcalls"; out=$(gate27 PATH="$FT27/jq:$FT27:$PATH")
-    report "2 h	allow-full	p1" "$(jqcalls27) $(row27)" "case 27 [full]: ... and one 50,000 short of it sends the gate to the transcript"
-    reset27; off27; mk27 970000; ctx27 916999 1000000 367000
-    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... one token further it does not"
+    reset27; off27; mk27 990000; ctx27 800000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a published figure far behind the transcript does not hold the session"
+    reset27; off27; mk27 900000 400000; ctx27 900000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: ... nor does one large tool result since the last request"
+    reset27; off27; mk27 200000; ctx27 990000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: the transcript, not the published figure, says where the context is"
+    reset27; off27; mk27 164000; ctx27 164000 200000 150000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: the window is the published one: 164,000 of 200,000 is its 33,000 less the margin"
+    reset27; off27; mk27 163999; ctx27 163999 200000 150000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and one token less is held"
+    reset27; off27; mk27 967000; ctx27 - 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a published token count that is not a number leaves the transcript to say"
+    reset27; off27; rm -f "$TR27"; ctx27 - 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and with no transcript either the gate cannot tell: held"
+    # The last megabyte of a transcript can be one tool result with no request in it.
+    reset27; off27; blind27; ctx27 965000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a transcript tail with no request falls back to the published figure"
+    reset27; off27; blind27; ctx27 960000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... which holds it while that is short of the window"
+    reset27; off27; rm -f "$TR27"; ctx27 965000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: so does a transcript that cannot be read"
     reset27; off27; rm -f "$W27/data/sessions/$UUID.ctx"
-    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: no published figures: held, since the gate cannot tell the session is full"
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: no published figures: held, since the gate does not know the window"
     reset27; off27; ctx27 970000 - 367000
     report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... nor with a window that is not a number"
     reset27; off27; ctx27 970000 0 367000
     report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... or is zero"
-    reset27; off27; rm -f "$TR27"
-    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... nor with a transcript that cannot be read"
     reset27; off27; mk27 967000; ctx27 967000 1000000 -
     report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: the window is the model's, whatever the ceiling says (automatic compaction off in the settings, even)"
     reset27; off27; open27; mk27 967000; ctx27 967000 1000000 367000
