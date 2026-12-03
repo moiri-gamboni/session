@@ -2309,13 +2309,13 @@ args="\$*"
 pid=\${args##*-p }
 case "\$args" in
   *ppid=*)
-case "\$pid" in 1001) echo 1002 ;; 1002) echo 1 ;; *) echo 1001 ;; esac ;;
+    case "\$pid" in 1001) echo 1002 ;; 1002) echo 1 ;; *) echo 1001 ;; esac ;;
   *command=*)
-case "\$pid" in
-  1001) echo "$2" ;;
-  1002) echo "$3" ;;
-  *) echo "bash session --rewake-waiter" ;;
-esac ;;
+    case "\$pid" in
+      1001) echo "$2" ;;
+      1002) echo "$3" ;;
+      *) echo "bash session --rewake-waiter" ;;
+    esac ;;
 esac
 exit 0
 PSEOF
@@ -8595,18 +8595,18 @@ echo $$ > "$d/pid"
 tp=$(cat "$d/transcript"); sid=$(cat "$d/sid")
 total=$(cat "$d/total" 2>/dev/null || echo 1.25)
 if [ -s "$d/hooks" ]; then
-for h in --hook --turn-end --turn-fail --session-end --subagent-start --subagent-end --compact-mark --perm-mark --compact-gate --post-tool-batch --rewake-waiter; do
-    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","reason":"other","trigger":"manual","agent_id":"a1","prompt_id":"p9","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$sid" "$tp" "$PWD" \
-        | CLAUDE_CODE_ENTRYPOINT=cli bash "$(cat "$d/bin")" "$h" >> "$d/hookout"
-done
+    for h in --hook --turn-end --turn-fail --session-end --subagent-start --subagent-end --compact-mark --perm-mark --compact-gate --post-tool-batch --rewake-waiter; do
+        printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","reason":"other","trigger":"manual","agent_id":"a1","prompt_id":"p9","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$sid" "$tp" "$PWD" \
+            | CLAUDE_CODE_ENTRYPOINT=cli bash "$(cat "$d/bin")" "$h" >> "$d/hookout"
+    done
 fi
 case "$(cat "$d/mode" 2>/dev/null)" in
-fail) printf 'API Error:\toverloaded\n' >&2; echo "try again later" >&2; exit 1 ;;
-failjson) printf '{"is_error":true,"result":"usage limit reached"}\n'; exit 1 ;;
-noboundary) printf '{"type":"result","subtype":"success","is_error":false,"result":"Not enough messages to compact","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-noboundaryquiet) printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-noboundarylong) printf 'x%.0s' $(seq 1 500) >&2; printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
-hang) exec sleep 60 ;;
+    fail) printf 'API Error:\toverloaded\n' >&2; echo "try again later" >&2; exit 1 ;;
+    failjson) printf '{"is_error":true,"result":"usage limit reached"}\n'; exit 1 ;;
+    noboundary) printf '{"type":"result","subtype":"success","is_error":false,"result":"Not enough messages to compact","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+    noboundaryquiet) printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+    noboundarylong) printf 'x%.0s' $(seq 1 500) >&2; printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":%s}\n' "$total"; exit 0 ;;
+    hang) exec sleep 60 ;;
 esac
 printf '{"type":"system","subtype":"compact_boundary","uuid":"b-%s","timestamp":"2099-01-01T00:00:00.000Z","compactMetadata":{"trigger":"manual","preTokens":412000,"postTokens":16000}}\n' "$$" >> "$tp"
 printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":4200,"total_cost_usd":%s}\n' "$total"

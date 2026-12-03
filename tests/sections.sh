@@ -1,8 +1,8 @@
 # Runs a suite's sections side by side. Sourced by the *.test.sh suites, never run.
 #
-# A suite wraps each top-level section in a function named sec_<name>, opened on
-# the line before the section's `echo "--- ... ---"` header and closed after its
-# last line, and calls `run_sections` after the last of them. Code
+# A suite wraps each top-level section in a function named sec_<name>, opened by
+# `sec_<name>() {` alone on a line and closed by a `}` alone at column 0, and
+# calls `run_sections` after the last of them. Code
 # outside those functions (the fixtures, the helpers, anything a later section
 # borrows) runs first, in the suite's own shell, in file order; each section then
 # starts from that state alone, as a subshell of it, so nothing one section sets

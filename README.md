@@ -636,10 +636,10 @@ Everything has run on Linux. The CLI and the statusline are written for macOS to
 
 ```
 bash tests/run.sh             # every suite, side by side
-bash tests/run.sh --serial    # one after another, in file order
+bash tests/run.sh --serial    # one after another, each line as it happens
 ```
 
-Five suites, run with this machine's bash. They run at once, after `plugin.test.sh` has run alone: the engine it runs times each test out after five seconds of real time, which the load of the other suites stretches past. Each prints its output whole, unmixed, in alphabetical order, and the summary at the end says which passed. The three bash suites also run their own sections side by side, twice as many at a time as the machine has CPUs: `SESSION_TEST_JOBS=N` sets that number and `1` runs the sections in file order. `--serial` implies `SESSION_TEST_JOBS=1` and prints each line as it happens. `sections.test.sh` tests the section driver on small suites of its own. `plugin.test.sh` validates the plugin and runs the hooks module's own tests through `claude plugin test`, so it skips where there is no `claude` on `PATH`. That the scripts stay bash 3.2 clean is checked by a lint in the suite, not by a second shell. `CLAUDE.md` has the rest.
+Five suites, run with this machine's bash. They run at once, after `plugin.test.sh` has run alone, and each one's output is printed whole, in alphabetical order; the summary at the end says which passed. The session, statusline and install suites also run their own sections side by side, twice as many at a time as the machine has CPUs: `SESSION_TEST_JOBS=N` sets that number and `1` runs the sections in file order. `--serial` implies `SESSION_TEST_JOBS=1`. `plugin.test.sh` validates the plugin and runs the hooks module's own tests through `claude plugin test`, so it skips where there is no `claude` on `PATH`. That the scripts stay bash 3.2 clean is checked by a lint in the suite, not by a second shell. `CLAUDE.md` has the rest.
 
 ## Removal
 

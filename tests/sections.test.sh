@@ -44,8 +44,8 @@ bounded() {  # TENTHS COMMAND...
 }
 
 # A suite of its own, as the real ones are: the counters and report/skip first,
-# then the sections in $2, then run_sections and the closing line.
-mksuite() {  # FILE SECTIONS...
+# then the sections read from stdin, then run_sections and the closing line.
+mksuite() {  # FILE, with the sections on stdin
     local f=$1; shift
     {
         cat <<'HEAD'

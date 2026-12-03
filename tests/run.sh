@@ -2,16 +2,16 @@
 # Runs every session suite: bash tests/run.sh [--serial]
 #
 # Each *.test.sh beside this runner, with this machine's bash and tools, then a
-# summary. The suites run side by side and each one's full output is printed
-# unmixed, the suites in alphabetical order, except that plugin.test.sh runs
-# first, alone: the engine it runs times each test out after five seconds of
-# real time, which the other suites' load stretches past. The bash suites also
-# run their own sections side by side (tests/sections.sh: SESSION_TEST_JOBS
-# bounds how many, default twice the number of CPUs). --serial runs the suites
-# one after another, each printed as it runs, and the sections one after
-# another too. Exit status is non-zero if any suite fails. That the shipped
-# scripts stay bash 3.2 clean is checked by case 1's lint in session.test.sh,
-# not by running a second shell.
+# summary. The suites run side by side, after plugin.test.sh has run alone: the
+# engine it runs times each test out after five seconds of real time, which the
+# other suites' load stretches past. Each suite's full output is printed
+# unmixed, the suites in alphabetical order. The session, statusline and
+# install suites also run their own sections side by side (tests/sections.sh:
+# SESSION_TEST_JOBS bounds how many, default twice the number of CPUs).
+# --serial runs the suites one after another, each printed as it runs, and
+# their sections in file order. Exit status is non-zero if any suite fails.
+# That the shipped scripts stay bash 3.2 clean is checked by case 1's lint in
+# session.test.sh, not by running a second shell.
 set -uo pipefail
 
 serial=0
