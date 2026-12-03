@@ -2,7 +2,7 @@
 #
 # A suite wraps each top-level section in a function named sec_<name>, opened on
 # the line before the section's `echo "--- ... ---"` header and closed after its
-# last line, and calls `run_sections` where the sections used to run. Code
+# last line, and calls `run_sections` after the last of them. Code
 # outside those functions (the fixtures, the helpers, anything a later section
 # borrows) runs first, in the suite's own shell, in file order; each section then
 # starts from that state alone, as a subshell of it, so nothing one section sets
@@ -24,9 +24,10 @@
 # SESSION_TEST_JOBS bounds how many sections run at once (default: twice the
 # number of CPUs, since a section spends much of its time waiting on a timer or a
 # process it started); 1 runs them one after another in file order with the
-# output unbuffered. The longest sections start first, so the run does not end
-# on one that began last; their output is still printed in file order. An
-# interrupt kills every running section with whatever it started.
+# output unbuffered. The sections with the most source lines start first, which
+# is a rough guide to the longest, so the run does not end on one that began
+# last; their output is still printed in file order. An interrupt kills every
+# running section with whatever it started.
 #
 # bash 3.2 clean: no wait -n, no associative arrays.
 
@@ -70,13 +71,17 @@ _sections_abort() {
 run_sections() {
     local suite=${BASH_SOURCE[1]} nj=${SESSION_TEST_JOBS:-$(( $(_sections_cpus) * 2 ))}
     local -a names=() sizes=() order=() state=()
-    local n=0 nserial=0 i name size next flushed running alive pid
+    local n=0 nserial=0 i name size next flushed running alive pid missed
     case "$nj" in ''|*[!0-9]*|0) echo "SESSION_TEST_JOBS must be a positive number, not '$nj'" >&2; exit 2 ;; esac
     while read -r size name; do sizes[${#sizes[@]}]=$size; names[${#names[@]}]=$name; done \
         < <(awk '/^(sec|serial)_[A-Za-z0-9_]+\(\) \{$/ { name = $1; sub(/\(\)$/, "", name); start = NR }
                  /^\}$/ && name != "" { print NR - start, name; name = "" }' "$suite")
     n=${#names[@]}
     [ "$n" -gt 0 ] || { echo "run_sections: no sec_ or serial_ function in $suite" >&2; exit 2; }
+    # A section the match above does not see would be left out of the run with
+    # no failure: every sec_ or serial_ function has to be one it found.
+    missed=$(comm -3 <(printf '%s\n' "${names[@]}" | sort) <(compgen -A function | grep -E '^(sec|serial)_' | sort))
+    [ -z "$missed" ] || { echo "run_sections: not opened as '<name>() {' alone on a line, or never defined: $missed" >&2; exit 2; }
     _sections_dir=$(mktemp -d "$TMP/sections.XXXXXX")
 
     if [ "$nj" -eq 1 ]; then
