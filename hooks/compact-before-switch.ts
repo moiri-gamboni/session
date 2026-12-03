@@ -68,6 +68,8 @@ import type { MainLoop } from './main-loop'
 // as it does for any session that does not qualify, so turning it back on
 // before the box moves lets the session compact then. The file is looked for
 // only while a marker is pending, under the id the session has at that moment.
+// A switch made within a poll interval takes effect at the next poll: a request
+// stopped in between is continued without a compaction.
 const MARKER = '.session-switch-soon'
 const SWITCHED = '.session-login-switch'
 const OFF_DIR = '.session-compact-off'

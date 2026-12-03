@@ -228,7 +228,7 @@ if [ "${1:-}" = --post-tool-batch ]; then
   case "$ptb_ceil" in ''|*[!0-9]*) exit 0 ;; esac
   [ $(( ptb_tok + ${#ptb} / 3 + 50000 )) -lt "$ptb_ceil" ] && exit 0
   # A session whose automatic compaction is switched off is not stopped ahead of
-  # a compaction that will not come.
+  # a compaction the gate would hold.
   [ -e "$SESSION_CFG/.session-compact-off/$ptb_sid" ] && exit 0
   . "$SESSION_HOME/lib/compact.sh"
   compact_attended || exit 0
@@ -579,7 +579,7 @@ autocompact_main() {
       [ -r "$SESSION_SNAPDIR/$sid.ctx" ] \
         || echo "session autocompact: warning: $SESSION_SNAPDIR/$sid.ctx does not exist: without the status line's figures the hold cannot tell when the window is full, and holds at any size" >&2 ;;
     on)
-      rm -f "$marker"
+      rm -f "$marker" || { echo "session autocompact: cannot remove $marker" >&2; exit 1; }
       echo "automatic compaction is on for this session." ;;
     *)
       if [ -e "$marker" ]; then

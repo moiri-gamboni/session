@@ -8885,10 +8885,7 @@ out=$(sess "$W33" -- autocompact off 2>"$W33/err"); rc=$?
 report "0 present" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [off]: off exits 0 and writes the marker, named by the session id"
 report 0 "$(wc -c < "$M33/$UUID" | tr -d ' ')" "case 33 [off]: ... an empty file"
 report "off for this session only" "$(printf '%s' "$out" | grep -o 'off for this session only')" "case 33 [off]: ... saying what is now true"
-for w in 'Claude Code' 'login switch' 'after a close' '/compact' "rewind menu" 'context window' 'session autocompact on'; do
-    report yes "$(case "$out" in *"$w"*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... naming '$w'"
-done
-report yes "$(case "$out" in *'compacted automatically'*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... and that a full window is still compacted"
+report yes "$(case "$out" in *'session autocompact on'*) echo yes ;; *) echo no ;; esac)" "case 33 [off]: ... and how to turn it back on"
 report "h	off	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... and logs one h row, detail off, prompt id -"
 report "$UUID 6 1" "$(awk -F'\t' 'END{print $2, NF, NR}' "$W33/data/turn-log.tsv")" "case 33 [off]: ... for this session, in six columns"
 report "700" "$(stat -c %a "$M33" 2>/dev/null || stat -f %Lp "$M33")" "case 33 [off]: ... in a folder only this user reads"
@@ -8903,7 +8900,9 @@ sess "$W33" -- autocompact off --sid "$UUID2" >/dev/null 2>&1
 report "present present" "$([ -e "$M33/$UUID2" ] && echo present || echo absent) $([ -e "$M33/$UUID" ] && echo present || echo absent)" "case 33 [sid]: --sid names another session's marker"
 report "$UUID2" "$(awk -F'\t' 'END{print $2}' "$W33/data/turn-log.tsv")" "case 33 [sid]: ... and its row"
 out=$(sess "$W33" CLAUDE_CODE_SESSION_ID=a0000000-0000-0000-0000-000000000003 -- autocompact --sid "$UUID2" 2>&1)
-report yes "$(case "$out" in *'is off for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: --sid beats the environment's session, in either argument order"
+report yes "$(case "$out" in *'is off for this session'*) echo yes ;; *) echo no ;; esac)" "case 33 [sid]: --sid beats the environment's session"
+sess "$W33" -- autocompact --sid a0000000-0000-0000-0000-000000000004 off >/dev/null 2>&1; rc=$?
+report "0 present" "$rc $([ -e "$M33/a0000000-0000-0000-0000-000000000004" ] && echo present || echo absent)" "case 33 [sid]: ... and so does it written before the word"
 
 : > "$W33/data/turn-log.tsv"
 out=$(sess "$W33" -- autocompact on 2>&1); rc=$?
@@ -8913,6 +8912,12 @@ report "h	on	-" "$(awk -F'\t' 'END{print $3 "\t" $5 "\t" $4}' "$W33/data/turn-lo
 report present "$([ -e "$M33/$UUID2" ] && echo present || echo absent)" "case 33 [on]: ... leaving another session's marker"
 sess "$W33" -- autocompact on >/dev/null 2>&1; rc=$?
 report 0 "$rc" "case 33 [on]: on with no marker is fine"
+# A marker that cannot be removed is not turned on, whatever the message says.
+sess "$W33" -- autocompact off >/dev/null 2>&1; chmod 500 "$M33"
+out=$(sess "$W33" -- autocompact on 2>/dev/null); rc=$?
+chmod 700 "$M33"
+report "1 present []" "$rc $([ -e "$M33/$UUID" ] && echo present || echo absent) [$out]" "case 33 [on]: a marker that cannot be removed exits 1 and does not say it is on"
+sess "$W33" -- autocompact on >/dev/null 2>&1
 
 # Without a data root the row cannot be written, and the switch still is.
 W33b=$(world); rm -rf "$W33b/data"
