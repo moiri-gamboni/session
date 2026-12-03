@@ -376,8 +376,8 @@ The **ceiling** is the context size at which Claude Code starts an automatic com
 |---|---|
 | `hold` | the trigger is `auto` and the session is attended; no subagent of the session is running, or one is and the main conversation is within 3,000 tokens of its own ceiling |
 | `allow-manual` | the trigger is anything but `auto`: `/compact` and both rewind-menu summaries arrive as `manual` |
-| `hold-off` | the session has [switched automatic compaction off](#switching-automatic-compaction-off-for-one-session) and its context is more than 33,000 tokens short of the model's window, or the gate cannot tell (no `sessions/<sid>.ctx`, a window that is not a number, or no context figure in the transcript); it holds attended or not, and writes no row and no `.hold` marker |
-| `allow-full` | the session has switched automatic compaction off and its context is within 33,000 tokens of the model's window (the room Claude Code keeps for the summary and its buffer), so that the conversation is never refused as too long |
+| `hold-off` | the session has [switched automatic compaction off](#switching-automatic-compaction-off-for-one-session) and its context is more than 3,000 tokens short of the model's window less 33,000, or the gate cannot tell (no `sessions/<sid>.ctx`, a window that is not a number, or no context figure in the transcript); it holds attended or not, and writes no row and no `.hold` marker |
+| `allow-full` | the session has switched automatic compaction off and its context is within 3,000 tokens of the model's window less 33,000 (the room Claude Code keeps for the summary and its buffer), so that the conversation is never refused as too long |
 | `allow-hold-off` | `SESSION_COMPACT_HOLD=off` and the session has not switched automatic compaction off |
 | `allow-unattended` | the session is not attended |
 | `allow-subagent` | a subagent of this session started less than two hours ago and not stopped (the turn log's `a` and `z` rows), and the main conversation is more than 3,000 tokens short of its ceiling: a subagent's compaction carries the parent's session id and no agent field |
@@ -389,9 +389,9 @@ Claude Code shows a blocked compaction nowhere, so both modes write `sessions/<s
 
 ## Switching automatic compaction off for one session
 
-Use this when one conversation should keep its whole context until the model's window is full, whether or not anyone is attending it. Claude Code's `/config` and `/autocompact` write user settings that every session reads, so neither can do it for one session.
+Use this when one conversation should keep its whole context until the model's window is full, whether or not anyone is attending it. The settings Claude Code reads for automatic compaction (`autoCompactEnabled`, `autoCompactWindow`) sit in files that every session of a config dir or project shares, so none of them can do it for one session.
 
-1. Run `session autocompact off` inside the session. To act on another session, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
+1. Run `session autocompact off` inside the session. To act on another session of the same config dir, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
 2. If it warns that `settings.json` has no `PreCompact` hook running `--compact-gate`, run `install.sh` again: without that entry Claude Code's own compaction runs as usual. The switch is still recorded.
 3. Check with `session autocompact`, which says whether the session is on or off, or with the status line, which leads with `⏸ compaction off`.
 4. To undo it, run `session autocompact on`.
@@ -402,7 +402,7 @@ What stops, for that session alone:
 - [The compaction ahead of a login switch](#compacting-ahead-of-a-switch) leaves the session out.
 - [The compaction after a close](#compacting-a-closed-session) is skipped with the reason `automatic compaction off for this session`.
 
-The session grows until the model's context window is full and is compacted automatically there: the hold ends 33,000 tokens short of the window ([`allow-full`](#the-compaction-hold)). `/compact` and the rewind menu's summaries work throughout. The hold is blind to a context it cannot measure: with no `sessions/<sid>.ctx` yet, a window that is not a number, or no context figure in the transcript, it holds at any size.
+The session grows until the model's context window is full and is compacted automatically there: the hold ends at the window less 33,000 tokens and the 3,000-token margin ([`allow-full`](#the-compaction-hold)). `/compact` and the rewind menu's summaries work throughout. The hold is blind to a context it cannot measure: with no `sessions/<sid>.ctx` yet, a window that is not a number, or no context figure in the transcript, it holds at any size.
 
 The switch is the empty file `<config dir>/.session-compact-off/<session id>` ([files](#the-data-root)). It outlives the process, a resume and a reboot, and each `off` and `on` appends one `h` row to the turn log.
 

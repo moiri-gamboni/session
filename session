@@ -198,6 +198,10 @@ fi
 # model call, and its stopReason shows in the terminal. Claude Code does not
 # run the Stop hook after it, so the turn's end is logged here.
 #
+# It leaves alone a session whose automatic compaction is switched off (`session
+# autocompact off`: the gate holds that compaction however the turn ends, so a
+# stop would protect nothing) and every session when SESSION_COMPACT_HOLD=off.
+#
 # This runs after every tool batch in every session on the box. It therefore
 # sits ahead of the account library and of the function definitions below, whose
 # parsing is most of the cost of any other mode, and it reaches for the
@@ -524,9 +528,10 @@ whoami_main() {
 [ "${1:-}" = whoami ] && { shift; whoami_main "$@"; }
 
 # ── Automatic compaction, for one session (`session autocompact`) ────────────
-# Claude Code has no switch for one session: its /config and /autocompact write
-# user settings, which every session reads. So the switch is a file the hooks
-# look for, one empty file per session in <config dir>/.session-compact-off/.
+# The settings Claude Code reads for automatic compaction (autoCompactEnabled,
+# autoCompactWindow) sit in files that every session of a config dir or project
+# shares. So the switch is a file the hooks look for, one empty file per session
+# in <config dir>/.session-compact-off/.
 # It sits in the config dir, not the data root, because the plugin's hooks
 # module reads only the config dir. It is named for the session id, so it
 # outlives the process (a resume, a reboot) and only `on` removes it.
@@ -539,7 +544,7 @@ Usage: session autocompact [off | on] [--sid ID]
   (no word)  say whether automatic compaction is off for this session
   off        switch it off for this session only
   on         switch it back on
-  --sid ID   act on that session instead of the one running this
+  --sid ID   act on that session of this config dir instead of the one running this
 EOF
 }
 autocompact_main() {
@@ -2488,8 +2493,9 @@ fi
 # fires before every request past the ceiling, so a row each would bloat the
 # log every other mode scans. The hold ends where Claude Code would compact a
 # session whose auto-compact window is the model's whole window, 33,000 tokens
-# short of it: there the compaction runs (verdict allow-full), so the
-# conversation is never refused as too long. SESSION_COMPACT_HOLD=off leaves
+# short of it, less the 3,000 of margin the PostToolBatch stop also keeps: there
+# the compaction runs (verdict allow-full), so the conversation is never refused
+# as too long. SESSION_COMPACT_HOLD=off leaves
 # the attended hold out, so that the gate can be wired for those sessions alone.
 #
 # Claude Code shows nothing for a blocked auto compaction (the reason reaches
@@ -2816,7 +2822,9 @@ Plumbing (wired into settings.json + tmux by install.sh; not for interactive use
                                    decision but a hold of a switched-off session
   session --post-tool-batch        PostToolBatch: stop an attended turn before the
                                    request that would reach the auto-compaction
-                                   ceiling; always exit 0, silent unless it stops
+                                   ceiling, unless the session switched automatic
+                                   compaction off or SESSION_COMPACT_HOLD=off;
+                                   always exit 0, silent unless it stops
   session --switch-soon LOGIN RESET  the status line's ask shortly before a window
                                    is spent: if another login would take the box at
                                    the cap, or a signed-out one could be signed in

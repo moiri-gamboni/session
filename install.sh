@@ -58,8 +58,8 @@ tmux inherit no shell environment and an export in a shell profile reaches none
 of them. A re-run keeps the recorded values it does not itself carry, the lines
 no flag writes included (SESSION_AUTO_SWITCH, SESSION_PRE_SWITCH_COMPACT,
 SESSION_CLOSE_COMPACT, SESSION_COMPACT_HOLD, SESSION_SWITCH_NOTIFY,
-SESSION_TASK_WORKSPACES and SESSION_PEER_CFGS are set by hand). Paths are made absolute: those same callers
-run from a directory you do not choose.
+SESSION_TASK_WORKSPACES and SESSION_PEER_CFGS are set by hand). Paths are made
+absolute: those same callers run from a directory you do not choose.
 USAGEEOF
 }
 
