@@ -84,12 +84,15 @@ wait_cmdline() {  # PID PATTERN
 
 # Waits up to 10 s until the waiter a pidfile names is blocked on its watch of
 # the config directory: a change made before that is one it never sees, since
-# the login it compares against is the one it read when it armed.
+# the login it compares against is the one it read when it armed. The watch
+# shows in the inotifywait child's fdinfo once it is installed, which is later
+# than the process existing.
 wait_watching() {  # PIDFILE
-    local n=0 p
+    local n=0 p w
     while [ "$n" -lt 100 ]; do
         p=$(sed -n '1s/^\([0-9][0-9]*\).*/\1/p' "$1")
-        if [ -n "$p" ] && pgrep -P "$p" -x inotifywait >/dev/null; then return 0; fi
+        w=$([ -n "$p" ] && pgrep -P "$p" -x inotifywait | sed -n 1p)
+        if [ -n "$w" ] && grep -qs '^inotify wd:' /proc/"$w"/fdinfo/*; then return 0; fi
         sleep 0.1; n=$((n + 1))
     done
 }
@@ -768,7 +771,7 @@ report 1 "$( (proc_ppid 0 >/dev/null 2>&1); echo $? )" "proc_ppid of a pid that 
 
 env SESSION_TEST_MARK=hello-marker sleep 30 &
 kid=$!
-wait_cmdline "$kid" 'sleep 30'
+wait_cmdline "$kid" '^sleep 30'
 report yes "$(proc_cmdline "$kid" | tr '\n' ' ' | grep -q 'sleep 30' && echo yes || echo no)" \
     "proc_cmdline gives one argv word per line"
 report "hello-marker" "$(proc_env "$kid" SESSION_TEST_MARK)" "proc_env reads a variable out of another process"
@@ -1931,7 +1934,11 @@ env -i PATH="\$PATH" HOME="$FH" TZ=UTC CLAUDE_CONFIG_DIR="$W4b/cfg" \\
 echo "rc=\$?" > "$W4b/rc"
 TTYEOF
         chmod +x "$TMP/ttyhook.sh"
-        timeout 10 script -qec "$TMP/ttyhook.sh" /dev/null >/dev/null 2>&1
+        # The suite's sections run with stdin at /dev/null, which script hands on
+        # to the terminal as end of input: the hook would return on that alone. A
+        # fifo held open for reading and writing is a terminal nobody types on.
+        mkfifo "$TMP/ttyin"
+        timeout 10 script -qec "$TMP/ttyhook.sh" /dev/null <> "$TMP/ttyin" >/dev/null 2>&1
         trc=$?
         report yes "$([ "$trc" != 124 ] && echo yes || echo no)" "case 4: --hook on a terminal returns rather than blocking on stdin"
         report "rc=0" "$(cat "$W4b/rc" 2>/dev/null)" "case 4: ... exiting 0"
