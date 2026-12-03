@@ -3498,6 +3498,76 @@ else
 fi
 }
 
+sec_time_sample_baseline() {
+echo "--- time: an interrupted turn's evidence is compared against the session's earlier samples ---"
+
+if ! have jq; then
+    skip "time: sample baseline" "no jq"
+else
+    # The first sample inside the day is compared with the session's last
+    # earlier sample, however long before: the log is never read from the day's
+    # midnight alone.
+    WTB=$(world)
+    printf '%s\t%s\ts\tp1\t-\t-\n' $(( DAY0 + 3600 )) "$UUID" > "$WTB/data/turn-log.tsv"
+    { slog_row $(( DAY0 - 3 * 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 150 me@example.com
+    } > "$WTB/data/session-log.tsv"
+    report 100 "$(sess "$WTB" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: a sample days before the day is the baseline, and growth against it is evidence"
+    { slog_row $(( DAY0 - 3 * 86400 )) "$UUID" 1.0 10 5 0 0 300 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 150 me@example.com
+    } > "$WTB/data/session-log.tsv"
+    report 0 "$(sess "$WTB" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: ... and a smaller cumulative figure than that baseline is not (the control)"
+
+    # Another session's samples are a baseline for that session only.
+    { slog_row $(( DAY0 - 3 * 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      slog_row $(( DAY0 - 3 * 86400 )) "$UUID2" 1.0 10 5 0 0 900 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID2" 2.0 10 5 0 0 950 me@example.com
+      slog_row $(( DAY0 + 3800 )) "$UUID" 2.0 10 5 0 0 150 me@example.com
+    } > "$WTB/data/session-log.tsv"
+    j=$(sess "$WTB" SESSION_NOW=$NOON -- time --json)
+    report 200 "$(printf '%s' "$j" | jq -r '.active_s')" \
+        "time: a session's baseline is its own samples, whatever the others log"
+    report 1 "$(sess "$WTB" SESSION_NOW=$NOON -- time --all | grep -cE '^  [0-9a-f]{8} ')" \
+        "time: a session that only logs samples, with no turn, gets no row"
+
+    # The baseline may be in the archive: a live log that starts inside the day
+    # does not cover it.
+    WTA=$(world); mkdir -p "$WTA/data/archive"
+    printf '%s\t%s\ts\tp1\t-\t-\n' $(( DAY0 + 3600 )) "$UUID" > "$WTA/data/turn-log.tsv"
+    slog_row $(( DAY0 - 5 * 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com > "$WTA/data/archive/session-log.tsv"
+    slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 150 me@example.com > "$WTA/data/session-log.tsv"
+    report 100 "$(sess "$WTA" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: a baseline in the archive counts when the live log starts inside the day"
+    slog_row $(( DAY0 - 5 * 86400 )) "$UUID" 1.0 10 5 0 0 300 me@example.com > "$WTA/data/archive/session-log.tsv"
+    report 0 "$(sess "$WTA" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: ... and a larger archived figure leaves the day's sample as no evidence (the control)"
+
+    # Two samples with one timestamp are taken in the byte order of their
+    # lines, not the order they were appended in.
+    WTT=$(world)
+    printf '%s\t%s\ts\tp1\t-\t-\n' $(( DAY0 + 3600 )) "$UUID" > "$WTT/data/turn-log.tsv"
+    { slog_row $(( DAY0 - 86400 )) "$UUID" 1.0 10 5 0 0 250 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 200 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 100 me@example.com
+    } > "$WTT/data/session-log.tsv"
+    report 100 "$(sess "$WTT" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: samples of one second are read in line order (100 then 200 grows; appended 200 then 100 would not)"
+
+    # Likewise a start and an end of one second: the end's line sorts first, so
+    # it finds no open turn and the start stays open.
+    WTE=$(world)
+    printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3600 )) "$UUID" > "$WTE/data/turn-log.tsv"
+    j=$(sess "$WTE" SESSION_NOW=$NOON -- time --json)
+    report 0 "$(printf '%s' "$j" | jq -r '.turns')" \
+        "time: a start and an end of one second pair in line order, so the end finds no open turn"
+    report 39600 "$(printf '%s' "$j" | jq -r '.open_turn_s')" \
+        "time: ... and the start stays open"
+fi
+}
+
 sec_cov_lookup() {
 echo "--- cov: the cross-session lookup's transcript fallback ---"
 
