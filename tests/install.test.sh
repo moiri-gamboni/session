@@ -35,6 +35,7 @@ report() {
 }
 skip() { skipped=$((skipped + 1)); printf 'skip  %s (%s)\n' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+. "$SUITE/sections.sh"
 yesno() { if "$@"; then echo yes; else echo no; fi; }
 
 if ! have jq; then
@@ -46,13 +47,12 @@ fi
 
 TMP=$(mktemp -d)
 FH="$TMP/home"; mkdir -p "$FH"
-cleanup() {
-    # The ownership case makes one directory root-owned; give it back before the
-    # recursive remove, or the tree survives the suite.
+# The ownership case makes one directory root-owned; each section that does gives
+# it back on its way out (section_cleanup), or the tree survives the suite.
+section_cleanup() {
     [ -n "${NOTMINE:-}" ] && [ -d "$NOTMINE" ] && sudo -n chown -R "$(id -u)" "$NOTMINE" >/dev/null 2>&1
-    rm -rf "$TMP"
 }
-trap cleanup EXIT
+trap 'rm -rf "$TMP"' EXIT
 
 # Every case installs from a COPY of the session directory, not from the
 # checkout: the installer refuses a directory the running uid does not own, and a
@@ -115,6 +115,7 @@ ROOT_SKIP="running as root: a permission bit denies nothing, so the case cannot 
 LIFECYCLE='[.hooks[]?[]?.hooks[]? | select((.command|test("/session/session --")) and (.command|test("rewake-waiter")|not))]'
 REWAKE='[.hooks[]?[]?.hooks[]? | select(.command|test("rewake-waiter"))]'
 
+sec_case26() {
 echo "--- case 26: a fresh install ---"
 
 C26=$(mkcfg); B26="$TMP/bin26"
@@ -247,7 +248,9 @@ report yes "$(yesno grep -q 'skip' <<<"$out")" "case 27: the settings step repor
 report "{}" "$(jq -c . "$C26/settings.json.session-bak")" \
     "case 27: the backup still holds the pre-install {} — a no-op writes no new backup"
 report yes "$(yesno test -L "$B26/session")" "case 27: the symlink is still ours"
+}
 
+sec_retired() {
 echo "--- retired: the UserPromptSubmit waiter entry goes on a re-run, and uninstall takes both ---"
 
 # What an install made before the entry was retired left behind: the waiter
@@ -319,7 +322,9 @@ out=$(uninst "$CRT3" --bindir "$BRT3"); rc=$?
 report 0 "$rc" "retired: uninstall over the old pair exits 0"
 report 0 "$(jq "$REWAKE | length" "$CRT3/settings.json")" "retired: ... and removes the waiter from both events"
 report 0 "$(jq "$LIFECYCLE | length" "$CRT3/settings.json")" "retired: ... with the lifecycle entries"
+}
 
+sec_case28() {
 echo "--- case 28: refusals ---"
 
 # (a) a foreign statusLine is named, printed, and never overwritten — while the
@@ -425,7 +430,9 @@ report yes "$(yesno test -f "$C28f/session.conf")" "case 28 [unparsable]: the co
 
 # (g) an absent settings.json is created as {} before the merge — the backup is
 # the proof, since step 7 copies the file it is about to replace.
-report "{}" "$(jq -c . "$C26d/settings.json.session-bak")" \
+C28g=$(mkcfg)
+out=$(inst "$C28g" --bindir "$TMP/bin28g")
+report "{}" "$(jq -c . "$C28g/settings.json.session-bak")" \
     "case 28 [absent settings]: an absent settings.json was created as {}"
 
 # (h) the rewake version gate. 2.1.99 is deliberately a version that a string
@@ -501,7 +508,9 @@ report 1 "$(jq --arg c "bash $OTHER/session --turn-end || true" \
     "case 28 [stale]: another clone's live entry is left alone"
 report 1 "$(jq '[.hooks.Stop[].hooks[]|select(.command=="/opt/foreign/other.sh")]|length' "$C28j/settings.json")" \
     "case 28 [stale]: a foreign entry is left alone"
+}
 
+sec_case29() {
 echo "--- case 29: uninstall ---"
 
 C29=$(mkcfg); B29="$TMP/bin29"; D29="$TMP/data29"
@@ -584,6 +593,7 @@ report 0 "$rc" "case 29 [round trip]: uninstall over nothing of ours exits 0"
 report '{"hooks":{},"model":"opus"}' "$(jq -Sc . "$C29e/settings.json")" \
     "case 29 [round trip]: ... leaving an empty hooks object it did not empty"
 
+}
 # ═══════════════════════════════════════════════════════════════════════════
 # Review-round cases. Each block names the finding it pins; every one of them
 # failed against the pre-review scripts.
@@ -608,6 +618,7 @@ mkclone() {  # mkclone DIR   (DIR is the directory that will hold the CLI)
     mkdir -p "$(dirname "$1")" && cp -R "$CLONE" "$1"
 }
 
+sec_f1() {
 echo "--- case F1: a re-run keeps the session.conf values this run does not carry ---"
 
 CF1=$(mkcfg); BF1="$TMP/binf1"; DF1="$TMP/dataf1"; GF1="$TMP/guardf1.sh"; : > "$GF1"
@@ -643,7 +654,9 @@ cp "$CF1/session.conf" "$TMP/conf-before-f1"
 out=$(inst "$CF1" --bindir "$BF1")
 report yes "$(yesno cmp -s "$TMP/conf-before-f1" "$CF1/session.conf")" \
     "case F1: a run carrying no conf flag leaves the conf byte-identical"
+}
 
+sec_h1() {
 echo "--- case H1: relative path flags are made absolute before anything reads them ---"
 
 CH1=$(mkcfg); WD="$TMP/h1wd"; mkdir -p "$WD"
@@ -657,7 +670,9 @@ report "$WD/relcfg" "$(conf_value "$CH1/session.conf" SESSION_PRIMARY_CFG)" \
 report yes "$(yesno test -d "$WD/reldata")" "case H1: the data root is created at the absolute path"
 report "$SESSION_BIN" "$(readlink "$WD/relbin/session")" "case H1: --bindir is resolved against the cwd"
 report no "$(yesno grep -q ':-rel' "$CH1/session.conf")" "case H1: no relative value survives into the conf"
+}
 
+sec_f5_f13() {
 echo "--- cases F5 and F13: flag values that would break or execute in session.conf ---"
 
 for bad in '/tmp/us$age' '/tmp/gu"ard.sh' '/tmp/g`id`.sh'; do
@@ -672,7 +687,9 @@ out=$(inst "$CB" --bindir "$TMP/binbad" --attend-grace 'ten minutes'); rc=$?
 report 2 "$rc" "case F13: --attend-grace must be digits"
 out=$(inst "$CB" --bindir "$TMP/binbad2" --attend-grace 900); rc=$?
 report 0 "$rc" "case F13: ... and a number is fine"
+}
 
+sec_f6() {
 echo "--- case F6: a written session.conf is proved readable and correct before ok ---"
 
 # The fixture is a conf the installer CANNOT repair: a recorded line that is not
@@ -691,7 +708,9 @@ printf 'SESSION_DATA_DIR="${SESSION_DATA_DIR:-%s}"\n' "$DF6" > "$CF6/session.con
 out=$(inst "$CF6" --bindir "$TMP/binf6" --main-guard "$GF6"); rc=$?
 report 0 "$rc" "case F6: ... while a readable one is an ok (the control)"
 report yes "$(yesno grep -qE '^ok .*session\.conf' <<<"$out")" "case F6: ... reported as one"
+}
 
+sec_conf_trust() {
 echo "--- conf trust: the conf reported ok is one the lib will actually read ---"
 
 # `>` preserves the mode of a conf that already existed, and the lib skips a conf
@@ -715,8 +734,12 @@ report no "$(yesno grep -qE '^  FAIL +session.conf' <<<"$out")" \
     "conf trust: ... and the doctor the run ends with does not reject what the run just wrote"
 
 # The control: a fresh conf was already 600, from the lib's umask.
-report 600 "$(mode_of "$C26b/session.conf")" "conf trust: a freshly written conf is 600 (the control)"
+CWC=$(mkcfg)
+out=$(inst "$CWC" --bindir "$TMP/binwc" --data-dir "$TMP/datawc")
+report 600 "$(mode_of "$CWC/session.conf")" "conf trust: a freshly written conf is 600 (the control)"
+}
 
+sec_f2_m3() {
 echo "--- cases F2 and M3: uninstall removes ours by path, and only the written shape otherwise ---"
 
 # A clone whose directory is not named `session` — the shape the ownership regex
@@ -757,7 +780,9 @@ printf '{"model":"opus"}\n' > "$CM3c/settings.json"
 out=$(uninst "$CM3c" --bindir "$TMP/binm3c"); rc=$?
 report 0 "$rc" "case F2: uninstall with nothing of ours exits 0"
 report no "$(yesno grep -qE '^ok .*removed 0' <<<"$out")" "case F2: ... and never reports removing 0 entries as ok"
+}
 
+sec_tilde() {
 echo "--- tilde form: the other-clone shape, tilde form included, in both scripts ---"
 
 # install.sh matched `bash ~/…/session/session --…` and uninstall.sh did not, so
@@ -800,7 +825,9 @@ jq --arg c "$HOSTCOPY --turn-end" '.hooks.Stop += [{"hooks":[{"type":"command","
 out=$(uninst "$CW4c" --bindir "$BW4c")
 report 1 "$(jq --arg c "$HOSTCOPY --turn-end" '[.hooks[]?[]?.hooks[]?|select(.command==$c)]|length' "$CW4c/settings.json")" \
     "tilde form: a live entry of a deployed copy is left alone by uninstall"
+}
 
+sec_m2() {
 echo "--- case M2: a refused rewake gate leaves working entries armed ---"
 
 CM2=$(mkcfg); BM2="$TMP/binm2"
@@ -816,7 +843,9 @@ report 10 "$(jq "$LIFECYCLE | length" "$CM2/settings.json")" "case M2: ... besid
 out=$(inst "$CM2" --bindir "$BM2" --no-rewake); rc=$?
 report 0 "$rc" "case M2: an explicit --no-rewake exits 0"
 report 0 "$(jq "$REWAKE | length" "$CM2/settings.json")" "case M2: ... and does disarm them"
+}
 
+sec_f7_m4() {
 echo "--- cases F7 and M4: a space in a clone path breaks nothing ---"
 
 # Another clone's LIVE entry, at a path with a space, must survive an install
@@ -872,7 +901,9 @@ report 1 "$(jq --arg c "$TMP/gonehost/claude/scripts/session.sh --turn-end" \
 report 1 "$(jq --arg c "$TMP/gonetool/bin/session.sh --run" \
     '[.hooks.Stop[].hooks[]|select(.command==$c)]|length' "$CM4d/settings.json")" \
     "case F7: a foreign tool's dead entry is not ours to delete"
+}
 
+sec_f3() {
 echo "--- case F3: the armed line only where something was armed ---"
 
 CF3=$(mkcfg); BF3="$TMP/binf3"
@@ -891,7 +922,9 @@ if perms_bite; then
 else
     skip "case F3: an unwritable config dir" "$ROOT_SKIP"
 fi
+}
 
+sec_f4() {
 echo "--- case F4: a symlinked settings.json is edited through, not replaced ---"
 
 CF4=$(mkcfg); BF4="$TMP/binf4"; DOT="$TMP/dotfiles"; mkdir -p "$DOT"
@@ -903,7 +936,9 @@ report yes "$(yesno test -L "$CF4/settings.json")" "case F4: the symlink is stil
 report 10 "$(jq "$LIFECYCLE | length" "$DOT/settings.json")" "case F4: the dotfiles target received the entries"
 report "opus" "$(jq -r '.model' "$DOT/settings.json")" "case F4: ... keeping what it had"
 report yes "$(yesno test -f "$DOT/settings.json.session-bak")" "case F4: the backup lands beside the target"
+}
 
+sec_f8() {
 echo "--- case F8: a settings.json that changed under us is refused, not clobbered ---"
 
 CF8=$(mkcfg); BF8="$TMP/binf8"
@@ -932,7 +967,9 @@ out=$(env -i PATH="$CASBIN:$IPATH" HOME="$IHOME" FAKE_CLAUDE_VERSION="$FAKE_CLAU
 report 1 "$rc" "case F8: a concurrent write is refused"
 report yes "$(yesno grep -q 'REFUSE' <<<"$out")" "case F8: ... with a refusal"
 report "writer" "$(jq -r '.concurrent' "$CF8/settings.json")" "case F8: ... and the other writer's key survives"
+}
 
+sec_f9() {
 echo "--- case F9: a non-object statusLine is foreign ---"
 
 CF9=$(mkcfg); BF9="$TMP/binf9"
@@ -943,7 +980,9 @@ report yes "$(yesno grep -q 'REFUSE' <<<"$out")" "case F9: a refusal"
 report "bash /opt/mytool/prompt.sh" "$(jq -r '.statusLine' "$CF9/settings.json")" \
     "case F9: the string statusLine is left exactly as it was"
 report 10 "$(jq "$LIFECYCLE | length" "$CF9/settings.json")" "case F9: the hook entries still landed"
+}
 
+sec_f10() {
 echo "--- case F10: the data root's ok depends on the .gitignore actually being there ---"
 
 CF10=$(mkcfg); DF10="$TMP/dataf10"
@@ -952,7 +991,9 @@ out=$(inst "$CF10" --bindir "$TMP/binf10" --data-dir "$DF10"); rc=$?
 report 1 "$rc" "case F10: a .gitignore that cannot be written is a refusal"
 report no "$(yesno grep -qE '^ok .*data root.*gitignore' <<<"$out")" \
     "case F10: ... and the data root never reports ok for it"
+}
 
+sec_f11() {
 echo "--- case F11: a failed backup never destroys the previous one ---"
 
 CF11=$(mkcfg); BF11="$TMP/binf11"
@@ -968,7 +1009,9 @@ report "opus" "$(jq -r '.model' "$CF11/settings.json.session-bak")" \
     "case F11: the backup holds the pre-run content, not an empty file"
 report absent "$(ls "$CF11"/*.session-bak.tmp >/dev/null 2>&1 && echo present || echo absent)" \
     "case F11: no backup tmp file is left behind"
+}
 
+sec_f12() {
 echo "--- case F12: a statusLine of ours whose file is gone is repaired ---"
 
 GONECLONE="$TMP/goneclone/session"
@@ -992,7 +1035,9 @@ CF12b=$(mkcfg)
 out=$(inst "$CF12b" --bindir "$DANGLE"); rc=$?
 report 1 "$rc" "case F12: a dangling symlink to something else still refuses"
 report "$TMP/no-such-tool/bin/thing" "$(readlink "$DANGLE/session")" "case F12: ... and is left alone"
+}
 
+sec_l4() {
 echo "--- case L4: neither script edits a group it has no business in ---"
 
 CL4=$(mkcfg); BL4="$TMP/binl4"
@@ -1004,14 +1049,18 @@ out=$(uninst "$CL4" --bindir "$BL4")
 report 1 "$(jq '.hooks.PreToolUse | length' "$CL4/settings.json")" \
     "case L4: uninstall keeps a group it did not empty"
 report "opus" "$(jq -r '.model' "$CL4/settings.json")" "case L4: ... and everything else"
+}
 
+sec_l5() {
 echo "--- case L5: uninstall's summary states only what happened ---"
 
 CL5=$(mkcfg); BL5="$TMP/binl5"
 out=$(inst "$CL5" --bindir "$BL5" --no-rewake)
 out=$(uninst "$CL5" --bindir "$BL5")
 report no "$(yesno grep -q '  and ' <<<"$out")" "case L5: no doubled space in the summary"
+}
 
+sec_uninstall_second() {
 echo "--- uninstall: a second wiring of the same clone survives (the PATH sweep is a fallback) ---"
 
 # Two installs can share one clone (a teammate simulation beside a production
@@ -1030,7 +1079,9 @@ report yes "$(yesno test -L "$BU2b/session")" "uninstall [twin]: the PATH twin o
 uninst "$CU2" --bindir "$TMP/nonexistent-bindir" >/dev/null
 report no "$(yesno test -L "$BU2b/session")" "uninstall [twin]: with nothing at --bindir, the sweep still finds a forgotten install"
 IPATH="$OLDIPATH"
+}
 
+sec_l7() {
 echo "--- case L7: an unreadable settings.json is diagnosed as unreadable ---"
 
 if perms_bite; then
@@ -1044,7 +1095,9 @@ if perms_bite; then
 else
     skip "case L7: an unreadable settings.json" "$ROOT_SKIP"
 fi
+}
 
+sec_l8() {
 echo "--- case L8: no ok for a link that was not made ---"
 
 if perms_bite; then
@@ -1058,7 +1111,9 @@ if perms_bite; then
 else
     skip "case L8: a link that cannot be made" "$ROOT_SKIP"
 fi
+}
 
+sec_l2_2() {
 echo "--- case L2-2: the scripts refuse loudly when reached through a symlink ---"
 
 CT2=$(mkcfg); LNK="$TMP/install-link.sh"
@@ -1067,7 +1122,9 @@ out=$(env -i PATH="$IPATH" HOME="$IHOME" FAKE_CLAUDE_VERSION="$FAKE_CLAUDE_VERSI
       CLAUDE_CONFIG_DIR="$CT2" bash "$LNK" --bindir "$TMP/bint2" 2>&1); rc=$?
 report 1 "$rc" "case L2-2: install.sh reached through a symlink refuses"
 report yes "$(yesno grep -qi 'symlink\|directly' <<<"$out")" "case L2-2: ... saying why"
+}
 
+sec_uninstall_refusals() {
 echo "--- uninstall's half-installed and refusal branches ---"
 
 # statusLine only
@@ -1129,7 +1186,9 @@ else
     report 1 "$rc" "case U: uninstall without jq refuses"
     report 10 "$(jq "$LIFECYCLE | length" "$CU6/settings.json")" "case U: ... and changes no settings"
 fi
+}
 
+sec_warn_thr() {
 echo "--- warn-thr: a USAGE_WARN_PCT line is not recorded, and a re-run that rewrites the conf drops it ---"
 
 # Nothing reads the setting, so the conf no longer carries it: the merge rule
@@ -1172,6 +1231,9 @@ report "/tmp/ws-a:/tmp/ws-b" "$(conf_value "$CWT/session.conf" SESSION_TASK_WORK
     "hand-set knobs: ... and the status line's task workspaces too"
 report "/tmp/cfg-a:/tmp/cfg-b" "$(conf_value "$CWT/session.conf" SESSION_PEER_CFGS)" \
     "hand-set knobs: ... and the config dirs whose logins are listed together"
+}
+
+run_sections
 
 report "$SHIPPED_BEFORE" "$(shipped_sums)" "the suite modified none of the shipped files in the checkout"
 
