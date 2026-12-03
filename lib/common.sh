@@ -94,6 +94,11 @@ SESSION_AUTO_SWITCH="${SESSION_AUTO_SWITCH:-on}"
 # the sessions holding it. SESSION_AUTO_SWITCH=off does both too: it stops the
 # ask at the status line.
 SESSION_PRE_SWITCH_COMPACT="${SESSION_PRE_SWITCH_COMPACT:-on}"
+# Whether an automatic compaction of an attended session is held (the PreCompact
+# gate and the PostToolBatch stop). `attended` holds it; `off` never does, which
+# leaves the gate wired for the sessions `session autocompact off` names alone.
+# The hooks read any other value as `attended`; `session doctor` reports it.
+SESSION_COMPACT_HOLD="${SESSION_COMPACT_HOLD:-attended}"
 # Whether a session closed holding a large context is compacted in the
 # background while its prompt cache is still warm (lib/closecompact.sh). `on` or
 # `off`: read when a session closes and again when the compaction is due, so

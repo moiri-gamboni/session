@@ -7762,6 +7762,7 @@ FAKETMUX27
     clients27() { printf '%s\t%s\t%s\n' "$1" "$(( NOW27 - $2 ))" "${3:-pts/9}" > "$FT27/clients"; }
     reset27() {
         : > "$W27/data/turn-log.tsv"; : > "$FT27/log"; rm -f "$W27/data/sessions/$UUID.hold"
+        rm -rf "$W27/cfg/.session-compact-off"; rm -f "$W27/cfg/session.conf"
         ctx27 970000 1000000 967000; mk27 970000; clients27 %14 3
     }
     gate27() {  # [VAR=VAL ...] — payload on stdin via $PAYLOAD27
@@ -7866,6 +7867,121 @@ FAKETMUX27
     report absent "$([ -e "$W27/data/sessions/$UUID.hold" ] && echo present || echo absent)" \
         "case 27 [marker]: a PostCompact clears the hold marker"
     report "c	manual" "$(awk -F'\t' 'END{print $3 "\t" $5}' "$W27/data/turn-log.tsv")" "case 27 [marker]: ... and still logs the compaction"
+
+    # ── one session switched off (`session autocompact off`) ──────────────────
+    # The marker holds every automatic compaction of its session below the
+    # model's full window, attended or not, and leaves no row: PreCompact fires
+    # before every request past the ceiling. A manual one is never touched.
+    off27() { mkdir -p "$W27/cfg/.session-compact-off"; : > "$W27/cfg/.session-compact-off/${1:-$UUID}"; }
+    rows27() { grep -c . "$W27/data/turn-log.tsv" || true; }
+    mid27() { mk27 500000; ctx27 500000 1000000 367000; }   # a context far from the model's window
+    # a jq that notes each call, to show the transcript is read only when it has to be
+    mkdir -p "$FT27/jq"
+    cat > "$FT27/jq/jq" <<FAKEJQ27
+#!/bin/sh
+printf 'jq\n' >> "$FT27/jqcalls"
+exec $(command -v jq) "\$@"
+FAKEJQ27
+    chmod +x "$FT27/jq/jq"
+    jqcalls27() { grep -c . "$FT27/jqcalls" || true; }
+
+    reset27; mid27; off27
+    out=$(gate27); rc=$?
+    report "0 block" "$rc $(printf '%s' "$out" | jq -r '.decision')" "case 27 [off]: an automatic compaction of a switched-off session is blocked"
+    report yes "$(case "$(printf '%s' "$out" | jq -r '.reason')" in *'switched off'*'session autocompact on'*) echo yes ;; *) echo no ;; esac)" \
+        "case 27 [off]: ... with a reason that says so and how to turn it back on"
+    report 0 "$(rows27)" "case 27 [off]: ... and writes no turn-log row, since PreCompact fires before every request past the ceiling"
+    report absent "$([ -e "$W27/data/sessions/$UUID.hold" ] && echo present || echo absent)" "case 27 [off]: ... nor the attended hold's marker"
+    reset27; mid27; off27; clients27 %14 301
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: nobody attending makes no difference"
+    reset27; mid27; off27
+    report block "$(gate27 TMUX_PANE= | jq -r '.decision')" "case 27 [off]: nor does having no tmux pane"
+    reset27; mid27; off27
+    out=$(printf '%s' "$PAYLOAD27" | sed 's/"auto"/"manual"/' \
+          | sess "$W27" PATH="$FT27:$PATH" TMUX_PANE=%14 SESSION_NOW="$NOW27" SESSION_ATTEND_GRACE=300 -- --compact-gate 2>/dev/null)
+    report "" "$out" "case 27 [off]: a manual compaction (/compact, the rewind menu) is never blocked"
+    report "h	allow-manual	p1" "$(row27)" "case 27 [off]: ... and the row says so"
+    reset27; off27 "$UUID2"
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: another session's marker leaves this attended session to the attended hold"
+    report "h	hold	p1" "$(row27)" "case 27 [off]: ... with its row"
+    reset27; off27 "$UUID2"; clients27 %14 301
+    report "" "$(gate27)" "case 27 [off]: ... and an unattended one to Claude Code"
+
+    # A subagent's compaction carries the parent's session id: let through while
+    # the main conversation is short of its ceiling, as for the attended hold.
+    reset27; off27; open27; mk27 300000; ctx27 300000 1000000 367000
+    out=$(gate27)
+    report "" "$out" "case 27 [off]: a subagent is running and the main conversation is short of its ceiling: the compaction is the subagent's"
+    report "h	allow-subagent	p1" "$(row27)" "case 27 [off]: ... and the row says so"
+    reset27; off27; open27; mk27 500000; ctx27 500000 1000000 367000
+    report block "$(gate27 | jq -r '.decision')" "case 27 [off]: ... but past that ceiling it is the main conversation's, and is held"
+    report 1 "$(rows27)" "case 27 [off]: ... with no row of its own (the one there is the open subagent's)"
+    reset27; off27; open27; rm -f "$W27/data/sessions/$UUID.ctx"
+    report "h	allow-unknown	p1" "$(gate27 >/dev/null; row27)" "case 27 [off]: a running subagent and no ceiling: the two cannot be distinguished, let through"
+
+    # The full window: a switched-off session is still compacted where Claude
+    # Code would compact one whose auto-compact window is the model's whole
+    # window, 33,000 short of it, with the same 3,000 of margin the subagent
+    # test uses. The published figure is looked at first and the transcript only
+    # when it is within 50,000 of that point.
+    reset27; off27; mk27 967000; ctx27 967000 1000000 367000
+    out=$(gate27)
+    report "" "$out" "case 27 [full]: at the window less 33,000 the compaction is let run"
+    report "h	allow-full	p1" "$(row27)" "case 27 [full]: ... with one row saying so"
+    report absent "$([ -e "$W27/data/sessions/$UUID.hold" ] && echo present || echo absent)" "case 27 [full]: ... and no hold marker"
+    reset27; off27; mk27 964000; ctx27 964000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: ... 3,000 short of that, to compact slightly early rather than late"
+    reset27; off27; mk27 963999; ctx27 963999 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: ... and one token further down it is still held, with no row"
+    reset27; off27; mk27 940000 74000; ctx27 940000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a tool result since the last request counts at three bytes a token"
+    reset27; off27; mk27 940000 6000; ctx27 940000 1000000 367000
+    report block "$(gate27 | jq -r '.decision')" "case 27 [full]: ... a small one does not tip it"
+    reset27; off27; mk27 500000; ctx27 500000 1000000 367000
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: a context well short of the window stays held, with no row"
+    reset27; off27; mk27 970000 74000; ctx27 600000 1000000 367000
+    : > "$FT27/jqcalls"; gate27 PATH="$FT27/jq:$FT27:$PATH" >/dev/null
+    report 1 "$(jqcalls27)" "case 27 [full]: a published figure more than 50,000 short of it is enough to hold: only the payload is parsed"
+    reset27; off27; mk27 970000; ctx27 917000 1000000 367000
+    : > "$FT27/jqcalls"; out=$(gate27 PATH="$FT27/jq:$FT27:$PATH")
+    report "2 h	allow-full	p1" "$(jqcalls27) $(row27)" "case 27 [full]: ... and one 50,000 short of it sends the gate to the transcript"
+    reset27; off27; mk27 970000; ctx27 916999 1000000 367000
+    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... one token further it does not"
+    reset27; off27; rm -f "$W27/data/sessions/$UUID.ctx"
+    report "block 0" "$(gate27 | jq -r '.decision') $(rows27)" "case 27 [full]: no published figures: held, since the gate cannot tell the session is full"
+    reset27; off27; ctx27 970000 - 367000
+    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... nor with a window that is not a number"
+    reset27; off27; ctx27 970000 0 367000
+    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... or is zero"
+    reset27; off27; rm -f "$TR27"
+    report "block" "$(gate27 | jq -r '.decision')" "case 27 [full]: ... nor with a transcript that cannot be read"
+    reset27; off27; mk27 967000; ctx27 967000 1000000 -
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: the window is the model's, whatever the ceiling says (automatic compaction off in the settings, even)"
+    reset27; off27; open27; mk27 967000; ctx27 967000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 >/dev/null; row27)" "case 27 [full]: a running subagent changes nothing once the main conversation is that full"
+
+    # SESSION_COMPACT_HOLD=off wires the gate for the marker alone.
+    reset27
+    out=$(gate27 SESSION_COMPACT_HOLD=off)
+    report "" "$out" "case 27 [conf]: SESSION_COMPACT_HOLD=off lets an attended session's automatic compaction run"
+    report "h	allow-hold-off	p1" "$(row27)" "case 27 [conf]: ... logged like the other allow verdicts"
+    report absent "$([ -e "$W27/data/sessions/$UUID.hold" ] && echo present || echo absent)" "case 27 [conf]: ... with no hold marker"
+    reset27; clients27 %14 301
+    report "h	allow-hold-off	p1" "$(gate27 SESSION_COMPACT_HOLD=off >/dev/null; row27)" "case 27 [conf]: ... and an unattended one's, under the same verdict"
+    reset27; mid27; off27
+    out=$(gate27 SESSION_COMPACT_HOLD=off)
+    report "block 0" "$(printf '%s' "$out" | jq -r '.decision') $(rows27)" "case 27 [conf]: the marker still holds under SESSION_COMPACT_HOLD=off"
+    reset27; off27; mk27 967000; ctx27 967000 1000000 367000
+    report "h	allow-full	p1" "$(gate27 SESSION_COMPACT_HOLD=off >/dev/null; row27)" "case 27 [conf]: ... and still lets the full window through"
+    reset27
+    report block "$(gate27 SESSION_COMPACT_HOLD=attended | jq -r '.decision')" "case 27 [conf]: SESSION_COMPACT_HOLD=attended is the attended hold"
+    reset27
+    report block "$(gate27 SESSION_COMPACT_HOLD=sometimes | jq -r '.decision')" "case 27 [conf]: ... and so is any other value"
+    reset27
+    printf 'SESSION_COMPACT_HOLD="${SESSION_COMPACT_HOLD:-off}"\n' > "$W27/cfg/session.conf"; chmod 600 "$W27/cfg/session.conf"
+    report "" "$(gate27)" "case 27 [conf]: session.conf can set it, which is how a hook sees it"
+    report block "$(gate27 SESSION_COMPACT_HOLD=attended | jq -r '.decision')" "case 27 [conf]: ... and the environment beats it"
+    rm -f "$W27/cfg/session.conf"
 fi
 
 echo "--- case 28: --post-tool-batch stops an attended turn before it reaches the compaction ceiling ---"
@@ -7925,6 +8041,7 @@ FAKEJQ28
     }
     reset28() {
         : > "$W28/data/turn-log.tsv"; : > "$FT28/calls"; rm -f "$W28/data/sessions/$UUID.hold"
+        rm -rf "$W28/cfg/.session-compact-off"; rm -f "$W28/cfg/session.conf"
         ctx28 960000 1000000 967000; mk28 960000; clients28 %14 3
     }
     ptb28() {  # PAYLOAD [VAR=VAL ...]
@@ -8030,6 +8147,28 @@ FAKEJQ28
         out=$(printf '%s' "$bad" | sess "$W28" PATH="$FT28:$PATH" -- --post-tool-batch 2>/dev/null); rc=$?
         report "0 []" "$rc [$out]" "case 28 [stdin='$bad']: exits 0 and stops nothing"
     done
+
+    # SESSION_COMPACT_HOLD=off leaves the attended hold unwired: nothing to do.
+    reset28; mk28 960000
+    out=$(ptb28 "$(batch28 12000)" SESSION_COMPACT_HOLD=off); rc=$?
+    report "0 []" "$rc [$out]" "case 28 [conf]: SESSION_COMPACT_HOLD=off stops no turn, however near the ceiling"
+    report "0 absent" "$(grep -c . "$W28/data/turn-log.tsv" || true) $([ -e "$W28/data/sessions/$UUID.hold" ] && echo present || echo absent)" \
+        "case 28 [conf]: ... writes no row and no hold marker"
+    report "" "$(cat "$FT28/calls")" "case 28 [conf]: ... and runs neither jq nor tmux"
+    reset28; mk28 960000
+    report false "$(ptb28 "$(batch28 12000)" SESSION_COMPACT_HOLD=attended | jq -r '.continue')" "case 28 [conf]: SESSION_COMPACT_HOLD=attended is the default behaviour"
+    reset28; mk28 960000
+    report false "$(ptb28 "$(batch28 12000)" SESSION_COMPACT_HOLD=sometimes | jq -r '.continue')" "case 28 [conf]: ... as is any other value"
+
+    # A switched-off session is not stopped ahead of a compaction that will not come.
+    reset28; mk28 960000; mkdir -p "$W28/cfg/.session-compact-off"; : > "$W28/cfg/.session-compact-off/$UUID"
+    out=$(ptb28 "$(batch28 12000)"); rc=$?
+    report "0 []" "$rc [$out]" "case 28 [off]: a session whose automatic compaction is switched off is not stopped"
+    report "0 absent" "$(grep -c . "$W28/data/turn-log.tsv" || true) $([ -e "$W28/data/sessions/$UUID.hold" ] && echo present || echo absent)" \
+        "case 28 [off]: ... and nothing is logged or marked"
+    report "" "$(cat "$FT28/calls")" "case 28 [off]: ... without a call to jq or tmux"
+    reset28; mk28 960000; mkdir -p "$W28/cfg/.session-compact-off"; : > "$W28/cfg/.session-compact-off/$UUID2"
+    report false "$(ptb28 "$(batch28 12000)" | jq -r '.continue')" "case 28 [off]: another session's marker says nothing about this one"
 fi
 
 

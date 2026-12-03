@@ -207,6 +207,7 @@ fi
 # ceiling, a payload of another shape, or a subagent's batch (the only kind that
 # carries agent_id) lets the turn go on.
 if [ "${1:-}" = --post-tool-batch ]; then
+  [ "$SESSION_COMPACT_HOLD" = off ] && exit 0
   # Byte counts below, and no scan of a large payload for multibyte characters.
   LC_ALL=C
   # cat, not $(</dev/stdin): Claude Code hands a hook its stdin as a socket,
@@ -222,6 +223,9 @@ if [ "${1:-}" = --post-tool-batch ]; then
   case "$ptb_tok" in ''|*[!0-9]*) exit 0 ;; esac
   case "$ptb_ceil" in ''|*[!0-9]*) exit 0 ;; esac
   [ $(( ptb_tok + ${#ptb} / 3 + 50000 )) -lt "$ptb_ceil" ] && exit 0
+  # A session whose automatic compaction is switched off is not stopped ahead of
+  # a compaction that will not come.
+  [ -e "$SESSION_CFG/.session-compact-off/$ptb_sid" ] && exit 0
   . "$SESSION_HOME/lib/compact.sh"
   compact_attended || exit 0
   ptb_tp=${ptb_head#*'"transcript_path":"'}; ptb_tp=${ptb_tp%%\"*}
@@ -2472,6 +2476,15 @@ fi
 # exits 0, because exit 2 would block too and `|| true` on the entry then
 # swallows any accident. One turn-log row ("h") per decision.
 #
+# A session switched off (`session autocompact off`) is held whether or not
+# anyone is attending it, and its holds leave no row and no hold marker: this
+# fires before every request past the ceiling, so a row each would bloat the
+# log every other mode scans. The hold ends where Claude Code would compact a
+# session whose auto-compact window is the model's whole window, 33,000 tokens
+# short of it: there the compaction runs (verdict allow-full), so the
+# conversation is never refused as too long. SESSION_COMPACT_HOLD=off leaves
+# the attended hold out, so that the gate can be wired for those sessions alone.
+#
 # Claude Code shows nothing for a blocked auto compaction (the reason reaches
 # only its debug log), so a hold leaves the marker the status line shows until
 # the next PostCompact or prompt clears it. The turn is normally stopped before
@@ -2488,24 +2501,46 @@ fi
 # not at its own ceiling, and the main one's when it is, and that one is held:
 # it is the case most worth holding.
 if [ "${1:-}" = --compact-gate ]; then
-  gate_verdict() {  # SID TRANSCRIPT TRIGGER -> "hold" or "allow-<why>"
-    local sid=$1 tp=$2 trig=$3 ceil="" ctx dummy1 dummy2
-    local margin=3000 subagent_max_age=7200
+  # What it answers: hold (the attended hold), hold-off (the session is switched
+  # off), allow-full (switched off, but its context has reached the model's
+  # window less the 33,000 Claude Code keeps) or allow-<why>.
+  gate_verdict() {  # SID TRANSCRIPT TRIGGER
+    local sid=$1 tp=$2 trig=$3 held=hold ptok="" pwin="" ceil="" ctx full
+    local margin=3000 slack=50000 subagent_max_age=7200
     [ "$trig" = auto ] || { echo allow-manual; return; }
-    compact_attended || { echo allow-unattended; return; }
+    [ -r "$snapdir/$sid.ctx" ] && read -r ptok pwin ceil < "$snapdir/$sid.ctx"
+    if [ -e "$SESSION_CFG/.session-compact-off/$sid" ]; then
+      held=hold-off
+    elif [ "$SESSION_COMPACT_HOLD" = off ]; then
+      echo allow-hold-off; return
+    else
+      compact_attended || { echo allow-unattended; return; }
+    fi
     # A start with no stop older than subagent_max_age is a subagent that died.
     if [ -s "$tlog" ] && awk -F'\t' -v sid="$sid" -v now="$(now_epoch)" -v max="$subagent_max_age" '
          $2 == sid && $3 == "a" { running[$6] = $1 }
          $2 == sid && $3 == "z" { delete running[$6] }
          END { for (a in running) if (now - running[a] <= max) exit 0; exit 1 }' "$tlog"; then
-      [ -r "$snapdir/$sid.ctx" ] && read -r dummy1 dummy2 ceil < "$snapdir/$sid.ctx"
       case "$ceil" in ''|*[!0-9]*) echo allow-unknown; return ;; esac
       ctx=$(compact_context "$tp")
       [ -n "$ctx" ] || { echo allow-unknown; return; }
       set -- $ctx
       [ $(( $1 + $2 / 3 + margin )) -ge "$ceil" ] || { echo allow-subagent; return; }
     fi
-    echo hold
+    # The published figures are up to a response behind, so the transcript is
+    # read only once they put the context within the slack of the point where
+    # the model's window is full. Without them the gate cannot tell: hold.
+    if [ "$held" = hold-off ]; then
+      case "$ptok" in ''|*[!0-9]*) echo hold-off; return ;; esac
+      case "$pwin" in ''|*[!0-9]*|0) echo hold-off; return ;; esac
+      full=$(( pwin - 33000 ))
+      [ $(( ptok + slack )) -ge "$full" ] || { echo hold-off; return; }
+      ctx=$(compact_context "$tp")
+      [ -n "$ctx" ] || { echo hold-off; return; }
+      set -- $ctx
+      [ $(( $1 + $2 / 3 + margin )) -ge "$full" ] && { echo allow-full; return; }
+    fi
+    echo "$held"
   }
 
   . "$SESSION_HOME/lib/compact.sh"
@@ -2516,7 +2551,11 @@ if [ "${1:-}" = --compact-gate ]; then
   fi
   [ -n "${gsid:-}" ] && [ "$gsid" != "-" ] || exit 0
   verdict=$(gate_verdict "$gsid" "$gtp" "$gtrig") || verdict=allow-unknown
-  case "$verdict" in hold|allow-*) ;; *) verdict=allow-unknown ;; esac
+  case "$verdict" in hold|hold-off|allow-*) ;; *) verdict=allow-unknown ;; esac
+  if [ "$verdict" = hold-off ]; then
+    printf '{"decision": "block", "reason": "Automatic compaction is switched off for this session (session autocompact on turns it back on)."}\n'
+    exit 0
+  fi
   [ -d "$SESSION_DATA" ] && printf '%s\t%s\th\t%s\t%s\t-\n' \
     "$(now_epoch)" "$gsid" "$gpid" "$verdict" >> "$tlog"
   if [ "$verdict" = hold ]; then
@@ -2765,8 +2804,9 @@ Plumbing (wired into settings.json + tmux by install.sh; not for interactive use
                                    SESSION_CLOSE_COMPACT=off in session.conf stops
                                    it, waiters already asleep included
   session --compact-gate           PreCompact: hold an automatic compaction while the
-                                   session is attended (README "The compaction
-                                   hold"); always exit 0, one row per decision
+                                   session is attended or switched off (README "The
+                                   compaction hold"); always exit 0, one row per
+                                   decision but a hold of a switched-off session
   session --post-tool-batch        PostToolBatch: stop an attended turn before the
                                    request that would reach the auto-compaction
                                    ceiling; always exit 0, silent unless it stops
