@@ -52,6 +52,7 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG } }: { env?: Record<stri
     const text = files[e.path]?.text
     return text !== undefined ? { value: text } : { deny: 'ENOENT' }
   })
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.id', () => {
     if (w.idThrows) throw new Error('no id')
     return { value: SID }

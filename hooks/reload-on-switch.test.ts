@@ -29,6 +29,7 @@ function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG }, marker = MARKER, refu
     if (refuse) throw new Error('refused')
     return { text: 'Reloaded' }
   })
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.log', () => ({ value: undefined }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))

@@ -568,7 +568,7 @@ autocompact_main() {
     off)
       mkdir -p "$dir" && : > "$marker" || { echo "session autocompact: cannot write $marker" >&2; exit 1; }
       echo "automatic compaction is off for this session only (Claude Code's own at its threshold and when idle, the one ahead of a login switch, the one after a close): the conversation grows until the model's context window is full, and is compacted automatically there."
-      echo "/compact and the rewind menu's summaries still work. \`session autocompact on\` turns it back on."
+      echo "/compact and the rewind menu's summaries still work. \`session autocompact on\` turns it back on (at the prompt: /autocompact-on)."
       # Without the PreCompact entry Claude Code's own compaction runs as usual.
       if [ -r "$SESSION_CFG/settings.json" ]; then
         jq -e '[.hooks.PreCompact[]?.hooks[]? | select((.command? // "") | test("--compact-gate"))] | length > 0' \
@@ -2733,6 +2733,8 @@ off for one session"):
                                    --compact-gate entry wired (install.sh does)
   session autocompact on           switch it back on
   session autocompact ... --sid ID act on that session instead
+  At the prompt, the plugin's /autocompact-off and /autocompact-on do the same
+  for the session they are typed in, and start no model turn.
 
 Usage attribution (who is burning the shared 5h/weekly caps):
   session usage [ID]               one session's counted $ burn + estimated share

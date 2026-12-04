@@ -68,7 +68,7 @@ When a cap is spent and another subscription is saved, `session account` lists e
 
 ## Automatic compaction — `session autocompact`
 
-`session autocompact off` stops all three automatic compactions of this session only: Claude Code's own (at its threshold and when idle), the one ahead of a login switch and the one after a close. The conversation then grows until the model's context window is full and is compacted automatically there; `/compact` still works, and `session autocompact on` turns it back on (README, "Switching automatic compaction off for one session").
+`session autocompact off` stops all three automatic compactions of this session only: Claude Code's own (at its threshold and when idle), the one ahead of a login switch and the one after a close. The conversation then grows until the model's context window is full and is compacted automatically there; `/compact` still works, and `session autocompact on` turns it back on (README, "Switching automatic compaction off for one session"). A person who wants to switch it themselves types `/autocompact-off` or `/autocompact-on` at the prompt, which starts no model turn; `!session autocompact off` does.
 
 ## Surviving a reboot — `session reboot` + `session resume`
 

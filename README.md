@@ -38,7 +38,7 @@ git clone <this repository> ~/code/session
 
 Pass `--bindir DIR` when `~/.local/bin` is not on your `PATH` (the installer prints the `export PATH` line when the directory it linked into is not). Pass `--data-dir DIR` when the usage store should live somewhere other than `<config dir>/session-usage`; on a machine that already has a store from an earlier install, point it there and nothing moves. Add `--primary-cfg PATH` when this machine's usual `CLAUDE_CONFIG_DIR` is not `~/.claude`, or every render will be tagged as a secondary login. `--main-guard`, `--attend-grace` and `--attend-tail` are rarely needed; the [Configuration](#configuration) table says what each moves. These flags are recorded in `<config dir>/session.conf`, so a later re-run without them keeps the values.
 
-**3. Install the plugin.** The clone carries the code and the hook entries; the plugin carries the `/session:session` skill that tells a session when to run it, and the hooks module that makes running sessions follow a login switch ([Running sessions after a switch](#running-sessions-after-a-switch)), compacts the large ones ahead of it ([Compacting ahead of a switch](#compacting-ahead-of-a-switch)) and keeps Claude Code's usage-limit menu from holding a wake-up ([Auto-resume](#auto-resume---rewake-waiter)). Neither step implies the other.
+**3. Install the plugin.** The clone carries the code and the hook entries; the plugin carries the `/session:session` skill that tells a session when to run it, and the hooks module that makes running sessions follow a login switch ([Running sessions after a switch](#running-sessions-after-a-switch)), compacts the large ones ahead of it ([Compacting ahead of a switch](#compacting-ahead-of-a-switch)), keeps Claude Code's usage-limit menu from holding a wake-up ([Auto-resume](#auto-resume---rewake-waiter)) and adds the `/autocompact-off` and `/autocompact-on` commands ([Switching automatic compaction off for one session](#switching-automatic-compaction-off-for-one-session)). Neither step implies the other.
 
 ```
 claude plugin marketplace add <this repository>
@@ -122,7 +122,7 @@ Then `uninstall.sh --bindir "$BINDIR"`, which should leave the scratch `settings
 | `session time [--all] [--yesterday \| --date D] [--json]` | turns, active, attended and watched time ([`--json`](#time---json--the-contract-a-task-logger-reads)) |
 | `session --guard` · `session --wait guard` | pacing gate for multi-agent jobs: exit 0 go, 3 pause; the wait blocks until the guard would pass |
 | `session account` · `session account use <row>` | saved logins with their headroom; switch the live login ([Accounts](#accounts), [automatic switching](#automatic-switching)) |
-| `session autocompact [off\|on] [--sid ID]` | switch automatic compaction off for this session only, or back on; with no word, say which ([how](#switching-automatic-compaction-off-for-one-session)) |
+| `session autocompact [off\|on] [--sid ID]` | switch automatic compaction off for this session only, or back on; with no word, say which. At the prompt, the plugin's `/autocompact-off` and `/autocompact-on` do the same with no model turn ([how](#switching-automatic-compaction-off-for-one-session)) |
 | `session reboot` · `session resume` | snapshot every live session and reboot; reopen them ([Reboot and resume](#reboot-and-resume)) |
 | `session doctor` | check this install ([below](#session-doctor)) |
 
@@ -397,11 +397,11 @@ Claude Code shows a blocked compaction nowhere, so both modes write `sessions/<s
 
 Use this when one conversation should keep its whole context until the model's window is full, whether or not anyone is attending it. The settings Claude Code reads for automatic compaction (`autoCompactEnabled`, `autoCompactWindow`) sit in files that every session of a config dir or project shares, so none of them can do it for one session.
 
-1. Run `session autocompact off` inside the session. To act on another session of the same config dir, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
+1. Type `/autocompact-off` at the session's prompt. It is the plugin's command: it runs `session autocompact off` for that session at once, during a turn too, prints what the CLI printed and starts no model turn. Without the plugin, or from a script, run `session autocompact off` inside the session; typed at the prompt as `!session autocompact off` it switches too, but Claude Code sends a `!` command's output to the model, which costs a turn. To act on another session of the same config dir, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
 2. If it warns that `settings.json` has no `PreCompact` hook running `--compact-gate`, run `install.sh` again: without that entry Claude Code's own compaction runs as usual. The switch is still recorded.
 3. If it warns that `sessions/<sid>.ctx` does not exist, the status line has not rendered for that session (or is not ours), and the hold cannot tell when the window is full: it holds at any size until the session has rendered once.
 4. Check with `session autocompact`, which says whether the session is on or off, or with the status line, which leads with `⏸ compaction off`.
-5. To undo it, run `session autocompact on`.
+5. To undo it, type `/autocompact-on` or run `session autocompact on`.
 
 What stops, for that session alone:
 
