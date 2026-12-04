@@ -3540,6 +3540,47 @@ else
     report 1 "$(sess "$WTB" SESSION_NOW=$NOON -- time --all | grep -cE '^  [0-9a-f]{8} ')" \
         "time: a session that only logs samples, with no turn, gets no row"
 
+    # Of several samples before the day, the latest is the baseline (not the
+    # first, not the largest), and a tie in the second is decided by the line.
+    WTS2=$(world)
+    printf '%s\t%s\ts\tp1\t-\t-\n' $(( DAY0 + 3600 )) "$UUID" > "$WTS2/data/turn-log.tsv"
+    { slog_row $(( DAY0 - 2 * 86400 )) "$UUID" 1.0 10 5 0 0 300 me@example.com
+      slog_row $(( DAY0 - 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 200 me@example.com
+    } > "$WTS2/data/session-log.tsv"
+    report 100 "$(sess "$WTS2" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: of several earlier samples the latest is the baseline, not the first"
+    { slog_row $(( DAY0 - 100 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      slog_row $(( DAY0 - 100 )) "$UUID" 1.0 10 5 0 0 300 me@example.com
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 200 me@example.com
+    } > "$WTS2/data/session-log.tsv"
+    report 0 "$(sess "$WTS2" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: ... and of two in one second the one that sorts last (api 300 after api 100), so 200 is no growth"
+
+    # A row of fewer than 8 fields has no cumulative figure: it is neither a
+    # sample to compare nor a baseline, inside the day or before it.
+    printf '%s\t%s\t5.0\n' $(( DAY0 + 3650 )) "$UUID" > "$TMP/slog-short"
+    { slog_row $(( DAY0 - 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      cat "$TMP/slog-short"
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 200 me@example.com
+    } > "$WTS2/data/session-log.tsv"
+    report 100 "$(sess "$WTS2" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: a short row inside the day is not a sample (growth is still measured from the real one before it)"
+    printf '%s\t%s\t5.0\n' $(( DAY0 - 3600 )) "$UUID" > "$TMP/slog-short"
+    { slog_row $(( DAY0 - 86400 )) "$UUID" 1.0 10 5 0 0 100 me@example.com
+      cat "$TMP/slog-short"
+      slog_row $(( DAY0 + 3700 )) "$UUID" 2.0 10 5 0 0 200 me@example.com
+    } > "$WTS2/data/session-log.tsv"
+    report 100 "$(sess "$WTS2" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "time: ... and a short row after the baseline does not replace it"
+    # Nor is it an event of the session: the last-event column reads the turn
+    # log's rows only.
+    printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3660 )) "$UUID" > "$WTS2/data/turn-log.tsv"
+    printf '%s\t%s\t5.0\n' $(( DAY0 + 9000 )) "$UUID" > "$WTS2/data/session-log.tsv"
+    report 01:01 "$(sess "$WTS2" SESSION_NOW=$NOON -- time --all | awk -v p="${UUID%%-*}" '$1==p { print $NF }')" \
+        "time: ... and a short row inside the day does not move the session's last event"
+
     # The baseline may be in the archive: a live log that starts inside the day
     # does not cover it.
     WTA=$(world); mkdir -p "$WTA/data/archive"
@@ -3573,6 +3614,36 @@ else
         "time: a start and an end of one second pair in line order, so the end finds no open turn"
     report 39600 "$(printf '%s' "$j" | jq -r '.open_turn_s')" \
         "time: ... and the start stays open"
+fi
+}
+
+sec_time_scratch() {
+echo "--- time: the scratch it works in ---"
+
+if ! have jq; then
+    skip "time: scratch" "no jq"
+else
+    # Nothing is left in TMPDIR after a read, with a focus log or without one,
+    # and a TMPDIR that cannot hold its scratch is refused by name before any
+    # figure is printed.
+    WTS=$(world); mkdir -p "$WTS/scratch"
+    printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3660 )) "$UUID" > "$WTS/data/turn-log.tsv"
+    sess "$WTS" TMPDIR="$WTS/scratch" SESSION_NOW=$NOON -- time --all >/dev/null
+    report "" "$(ls -A "$WTS/scratch")" "time: no scratch is left behind (no focus log)"
+    printf '%s.000\tin\tpts/9\tvsc-a\t%%14\t%s\n%s.000\tout\tpts/9\tvsc-a\t%%14\t%s\n' \
+        $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3800 )) "$UUID" > "$WTS/data/focus-log.tsv"
+    sess "$WTS" TMPDIR="$WTS/scratch" SESSION_NOW=$NOON -- time --json >/dev/null
+    report "" "$(ls -A "$WTS/scratch")" "time: ... nor with a focus log"
+    : > "$WTS/blocker"
+    for form in --json --all --spans; do
+        out=$(sess "$WTS" TMPDIR="$WTS/blocker/x" SESSION_NOW=$NOON -- time $form 2>&1); rc=$?
+        report "1 yes" "$rc $(printf '%s' "$out" | grep -q 'cannot write under' && echo yes || echo no)" \
+            "time: $form where TMPDIR cannot hold the scratch exits 1 and says so"
+    done
+    rm -f "$WTS/data/focus-log.tsv"
+    out=$(sess "$WTS" TMPDIR="$WTS/blocker/x" SESSION_NOW=$NOON -- time --json 2>&1); rc=$?
+    report 1 "$rc" "time: ... also without a focus log"
 fi
 }
 

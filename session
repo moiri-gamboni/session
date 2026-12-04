@@ -405,8 +405,9 @@ uarchive="$SESSION_ARCHIVE"
 # earlier rows — a prune, a fresh install or a moved data root all produce
 # exactly that shape, and reading the live file alone would report the day as
 # empty). The decision is per FILE, never per row: the reader's unclosed-turn
-# recovery tracks each session's cumulative prefix (prev[] in the "g" pass), so
-# a half-read file would change the answers rather than just shorten them.
+# recovery tracks each session's cumulative prefix (prev[] in the evidence
+# pass), so a half-read file would change the answers rather than just shorten
+# them.
 log_srcs() {
   local live=$1 since="${2:-0}" now="${3:-}" arch="$uarchive/${1##*/}" floor first
   [ -n "$now" ] || now=$(now_epoch)
@@ -3037,22 +3038,23 @@ if [ "${submode:-}" = time ]; then
             if (( s>=3600 )); then printf '%dh%02dm' $((s/3600)) $(((s%3600)/60))
             elif (( s>=60 )); then printf '%dm%02ds' $((s/60)) $((s%60))
             else printf '%ds' "$s"; fi; }
+  ftmp="${TMPDIR:-/tmp}/.session-time.$$"
+  rm -rf "$ftmp" && mkdir -p "$ftmp" || { echo "session time: cannot write under ${TMPDIR:-/tmp}" >&2; exit 1; }
+  trap 'rm -rf "$ftmp"' EXIT INT TERM
   # The pane map and the ts-sorted focus log do not depend on WHICH day is being
-  # asked for, so they are built once here and the per-day span computation is a
+  # asked for, so they are built once and the per-day span computation is a
   # function over them. A --from/--to range then sorts the log once for the whole
   # range instead of once per day, which is what made a month cost minutes.
   pmap=""; flogf=""
-  if [ ${#flogs[@]} -gt 0 ]; then
+  focus_prep() {
+    [ ${#flogs[@]} -gt 0 ] || return 0
     if [ -d "$panedir" ]; then
       # $(<file), not $(cat file): a fork per pane file, 0.2 s for 50 of them
       pmap=$(for f in "$panedir"/*; do [ -e "$f" ] || continue; printf '%%%s\t%s\n' "${f##*/}" "$(<"$f")"; done)
     fi
-    ftmp="${TMPDIR:-/tmp}/.session-time.$$"
-    rm -rf "$ftmp" && mkdir -p "$ftmp" || { echo "session time: cannot write under ${TMPDIR:-/tmp}" >&2; exit 1; }
-    trap 'rm -rf "$ftmp"' EXIT INT TERM
     flogf="$ftmp/flog"
     LC_ALL=C sort -t$'\t' -k1,1n "${flogs[@]}" >"$flogf"
-  fi
+  }
   # $1=window start, $2=window end, $3=focus rows to read -> attended
   # subintervals "sid \t start \t end", never overlapping.
   #
@@ -3157,6 +3159,7 @@ if [ "${submode:-}" = time ]; then
   # day (dangling spans clip at the day boundary), but over one sort of the
   # focus log and none of the turn-log machinery, which a range never reads.
   if [ -n "${rangefrom:-}" ]; then
+    focus_prep
     # The day boundaries, resolved once through a %F round-trip so a DST day is
     # 23h or 25h and every figure agrees with the `--date` run for that day.
     bounds=""; nday=0; d=$midnight
@@ -3203,30 +3206,99 @@ if [ "${submode:-}" = time ]; then
     [ "${spansout:-0}" = 1 ] || printf '  %-10s %-3s %9s\n' total '' "$(fmt_hms "$rtot")"
     exit 0
   fi
-  # Synthetic "g" evidence rows for unclosed-turn recovery: a statusline sample
-  # whose cumulative API duration (col 8) grew vs the sid's previous sample
-  # proves the model was still producing at that timestamp. prev[] is tracked
-  # across the whole log so the first in-window sample compares against
-  # yesterday's tail instead of emitting a spurious flank.
-  gevents=""
-  if [ ${#slogs[@]} -gt 0 ]; then
-    gevents=$(LC_ALL=C sort -t$'\t' -k1,1n "${slogs[@]}" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
-      NF>=8 && $2!="" {
-        if (($2 in prev) && $8+0>prev[$2] && $1+0>=mid && $1+0<dend)
-          printf "%s\t%s\tg\t-\t-\t-\n", $1, $2
-        prev[$2]=$8+0 }')
+  # The attended intervals depend on the focus log alone. `--spans` is answered
+  # with them before the turn log is read; any other form works them out beside
+  # the turn log's passes.
+  #
+  # `--spans`: the attended intervals themselves, "sid<TAB>start<TAB>end" epoch
+  # seconds, so an external reconciliation (against a time tracker, say) can
+  # union them with other interval sets instead of reimplementing the attention
+  # rules and drifting from them.
+  if [ "${spansout:-0}" = 1 ]; then
+    focus_prep
+    fspans=$(attend_fspans "$midnight" "$dayend" "$flogf")
+    [ -n "$fspans" ] && printf '%s\n' "$fspans"
+    exit 0
   fi
-  tmerged=$({ cat "${tlogs[@]}"; [ -n "$gevents" ] && printf '%s\n' "$gevents"; } \
-    | LC_ALL=C sort -t$'\t' -k1,1n)
-  rows=$(LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+  fspansf="$ftmp/fspans"
+  { focus_prep; attend_fspans "$midnight" "$dayend" "$flogf" >"$fspansf"; } &
+  fspans_pid=$!
+  # Every pass below ignores a turn-log row outside the window or without a
+  # session id, so only the others are carried on. They go through files, not
+  # shell variables: bash is much slower over a megabyte of text in a UTF-8
+  # locale than in the C one.
+  windowf="$ftmp/window"; mergedf="$ftmp/merged"; tspansf="$ftmp/tspans"
+  cat "${tlogs[@]}" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '$1+0>=mid && $1+0<dend && $2!=""' >"$windowf"
+  # Evidence for unclosed-turn recovery: a statusline sample whose cumulative
+  # duration (col 8) grew vs the sid's previous sample proves the model was
+  # still producing at that timestamp. A session's previous sample is looked
+  # for in the whole log, however long before the window, so the first
+  # in-window sample compares against yesterday's tail instead of emitting a
+  # spurious flank.
+  #
+  # Only a session that starts a turn in the window has a turn to recover, and
+  # for it only the samples from its last one before the window onward matter.
+  # That last one is found the way a sort would order it (timestamp, then the
+  # whole line) without sorting the log. A row of fewer than 8 fields has no
+  # column 8 and is ignored, as it always was; `$8==""` is tested first so that
+  # NF, which splits the whole row, is read only for rows that lack one. Each
+  # kept sample is written as a turn-log-shaped row of event `g` with the sample
+  # behind it, so the one sort below puts it among the turn rows at its
+  # timestamp exactly where a row holding the `g` alone would stand, and its own
+  # order among the samples of one second is that of the sample lines.
+  {
+    cat "$windowf"
+    if [ ${#slogs[@]} -gt 0 ] && [ -s "$windowf" ]; then
+      LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+        NR==FNR { if ($3=="s") started[$2]=1; next }
+        $2 in started {
+          ts=$1+0
+          if (ts>=dend) next
+          if (ts>=mid) {
+            if ($8=="" && NF<8) next
+            print $1 "\t" $2 "\tg\t-\t-\t-\t" $0
+            next
+          }
+          if (($2 in bts) && (ts<bts[$2] || (ts==bts[$2] && $0<=bl[$2]))) next
+          if ($8=="" && NF<8) next
+          bts[$2]=ts; bl[$2]=$0
+        }
+        END { for (sid in bl) { split(bl[sid], f, "\t"); print f[1] "\t" f[2] "\tg\t-\t-\t-\t" bl[sid] } }' "$windowf" "${slogs[@]}"
+    fi
+  } | LC_ALL=C sort -t$'\t' -k1,1n >"$mergedf"
+  # One pass over the merged rows gives both views of the turns. The per-session
+  # figures (turns, active time, ...) credit an unclosed turn from its start to
+  # its last evidence; the turn spans (Claude working, for the overlap with
+  # attention below) mirror them exactly: closed turns whole, unclosed turns up
+  # to their last evidence, same intra-turn crediting. Those go to a file.
+  : >"$tspansf"
+  # The file's name travels in the environment: -v would process backslash
+  # escapes in a TMPDIR that contains one.
+  rows=$(LC_ALL=C SESSION_TSPANS_FILE="$tspansf" awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
+    BEGIN { tsf=ENVIRON["SESSION_TSPANS_FILE"] }
     function credit(sid,   d) {         # an unclosed turn: count start→last evidence
       d=alive[sid]-pend[sid]
       if (d>0) { act[sid]+=d; if (d>mx[sid]) mx[sid]=d }
       alive[sid]=0
     }
+    function tflush(sid) {
+      if (tpend[sid] && talive[sid]>tpend[sid])
+        printf "%s\t%s\t%s\n", sid, tpend[sid], talive[sid] > tsf
+      talive[sid]=0
+    }
+    # a statusline sample (see the evidence note above; a turn-log row has six
+    # fields): evidence when its duration grew, in the window only
+    NF>=14 && $3=="g" {
+      ts=$1+0; sid=$2; dur=$14+0
+      if ((sid in prev) && dur>prev[sid] && ts>=mid && ts<dend) {
+        if (pend[sid] && ts>alive[sid]) alive[sid]=ts
+        if (tpend[sid] && ts>talive[sid]) talive[sid]=ts
+      }
+      prev[sid]=dur
+      next
+    }
     $1+0>=mid && $1+0<dend && $2!="" {
       ts=$1+0; sid=$2; ev=$3
-      if (ev=="g") { if (pend[sid] && ts>alive[sid]) alive[sid]=ts; next }
       if (ev=="s") { if (pend[sid]) { uncl[sid]++; credit(sid) } pend[sid]=ts }
       else if ((ev=="e" || ev=="f") && pend[sid]) {
         d=ts-pend[sid]
@@ -3241,6 +3313,12 @@ if [ "${submode:-}" = time ]; then
       else if (ev=="z") { aid=$6; if (aid!="" && aid!="-" && ast[aid]) { asum[sid]+=ts-ast[aid]; ast[aid]=0 }
                           if (pend[sid] && ts>alive[sid]) alive[sid]=ts }
       seen[sid]=1; if (ts>lastev[sid]) lastev[sid]=ts
+      if (ev=="p" || ev=="c" || ev=="a" || ev=="z") { if (tpend[sid] && ts>talive[sid]) talive[sid]=ts }
+      else if (ev=="s") { tflush(sid); tpend[sid]=ts }
+      else if ((ev=="e" || ev=="f") && tpend[sid]) {
+        if (ts>=tpend[sid]) printf "%s\t%s\t%s\n", sid, tpend[sid], ts > tsf
+        tpend[sid]=0; talive[sid]=0 }
+      else if (ev=="x") { tflush(sid); tpend[sid]=0 }
     }
     END { for (s in seen) {
             # a still-open trailing turn keeps its evidence-credit too: the next
@@ -3248,8 +3326,9 @@ if [ "${submode:-}" = time ]; then
             # stacks on) this partial credit
             if (pend[s] && alive[s]>pend[s]) { d=alive[s]-pend[s]; act[s]+=d; if (d>mx[s]) mx[s]=d }
             printf "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
-              s, n[s], act[s], mx[s], uncl[s], pend[s], lastev[s], nf[s], np[s], na[s], asum[s], ended[s] } }' \
-    <<<"$tmerged" | LC_ALL=C sort -t$'\t' -k3,3nr)
+              s, n[s], act[s], mx[s], uncl[s], pend[s], lastev[s], nf[s], np[s], na[s], asum[s], ended[s] }
+          for (s in tpend) tflush(s) }' \
+    "$mergedf" | LC_ALL=C sort -t$'\t' -k3,3nr)
   # ── Correlating the two streams ─────────────────────────────────────────────
   # Turn spans (Claude working) and attended spans (you looking) are independent
   # interval sets over the same timeline. Their per-session overlap is WATCHED:
@@ -3257,35 +3336,10 @@ if [ "${submode:-}" = time ]; then
   #   working ∧ ¬watching = autonomous work (turn ran while you were elsewhere)
   #   ¬working ∧ watching = attended idle (reading/reviewing/typing)
   # Attended spans come from attend_fspans: the sid is the one on the row
-  # (log-time resolution; pane-map fallback for pre-first-render rows). Turn
-  # spans mirror ACTIVE exactly: closed turns whole, unclosed turns up to their
-  # last evidence (same "g"/intra-turn crediting as the rows pass).
-  tspans=$(LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" '
-    function flush(sid) {
-      if (pend[sid] && alive[sid]>pend[sid])
-        printf "%s\t%s\t%s\n", sid, pend[sid], alive[sid]
-      alive[sid]=0
-    }
-    $1+0>=mid && $1+0<dend && $2!="" {
-      ts=$1+0; sid=$2; ev=$3
-      if (ev=="g" || ev=="p" || ev=="c" || ev=="a" || ev=="z") {
-        if (pend[sid] && ts>alive[sid]) alive[sid]=ts; next }
-      if (ev=="s") { flush(sid); pend[sid]=ts }
-      else if ((ev=="e" || ev=="f") && pend[sid]) {
-        if (ts>=pend[sid]) printf "%s\t%s\t%s\n", sid, pend[sid], ts
-        pend[sid]=0; alive[sid]=0 }
-      else if (ev=="x") { flush(sid); pend[sid]=0 }
-    }
-    END { for (s in pend) flush(s) }' <<<"$tmerged")
-  fspans=$(attend_fspans "$midnight" "$dayend" "$flogf")
-  # `--spans`: the attended intervals themselves, "sid<TAB>start<TAB>end" epoch
-  # seconds, so an external reconciliation (against a time tracker, say) can
-  # union them with other interval sets instead of reimplementing the attention
-  # rules and drifting from them.
-  if [ "${spansout:-0}" = 1 ]; then
-    [ -n "$fspans" ] && printf '%s\n' "$fspans"
-    exit 0
-  fi
+  # (log-time resolution; pane-map fallback for pre-first-render rows).
+  tspans=$(<"$tspansf")
+  wait "$fspans_pid"
+  fspans=$(<"$fspansf")
   # attended total + last-attended ts per sid (from the attended spans)
   fatt=$(LC_ALL=C awk -F'\t' 'NF==3 { att[$1]+=$3-$2; if ($3+0>last[$1]) last[$1]=$3+0 }
     END { for (s in att) printf "%s\t%d\t%d\n", s, att[s], last[s] }' <<<"$fspans")
@@ -3337,6 +3391,7 @@ if [ "${submode:-}" = time ]; then
         | LC_ALL=C awk -F'\t' '{ printf "C\t%s\t%s\n", $1, $2 }'
       LC_ALL=C awk -F'\t' '$1!="" { printf "R\t%s\n", $0 }' <<<"$rows"
     } | awk -F'\t' -v dayend="$dayend" '
+      # not LC_ALL=C like the stages above: %-9.8s pads and cuts by character
       function fmt_d(s) {
         if (s<0) s=0
         if (s>=3600) return sprintf("%dh%02dm", int(s/3600), int((s%3600)/60))
@@ -3417,7 +3472,7 @@ if [ "${submode:-}" = time ]; then
     printf '  attended %s   (watched %s of the active time · %s reading/idle)\n' \
       "$(fmt_d "$ta")" "$(fmt_d "$tw")" "$(fmt_d "$ridle")"
   fi
-  LC_ALL=C sort -t$'\t' -k1,1n "${tlogs[@]}" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" -v s="$sid" '
+  LC_ALL=C sort -t$'\t' -k1,1n "$windowf" | LC_ALL=C awk -F'\t' -v mid="$midnight" -v dend="$dayend" -v s="$sid" '
     $1+0>=mid && $1+0<dend && $2==s {
       if ($3=="s") pend=$1+0
       else if (($3=="e" || $3=="f") && pend) { printf "%d\t%d\n", pend, $1-pend; pend=0 }
