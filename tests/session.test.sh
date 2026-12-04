@@ -35,6 +35,10 @@ report() {
 }
 skip() { skipped=$((skipped + 1)); printf 'skip  %s (%s)\n' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# grep -q for the reading end of a pipe. grep -q leaves at its first match, and
+# under pipefail a writer still writing then dies of SIGPIPE and fails the
+# pipeline: a match read as no match. This one reads to the end.
+grepq() { grep "$@" >/dev/null; }
 . "$SUITE/sections.sh"
 
 TMP=$(mktemp -d)
@@ -79,7 +83,7 @@ release_lock() { : > "$ALW/lock.release"; wait "$ALK" 2>/dev/null; }
 # line, matches the grep pattern.
 wait_cmdline() {  # PID PATTERN
     local n=0
-    while [ "$n" -lt 100 ] && ! proc_cmdline "$1" | tr '\n' ' ' | grep -q "$2"; do sleep 0.1; n=$((n + 1)); done
+    while [ "$n" -lt 100 ] && ! proc_cmdline "$1" | tr '\n' ' ' | grepq "$2"; do sleep 0.1; n=$((n + 1)); done
 }
 
 # Waits up to 10 s until the waiter a pidfile names is blocked on its watch of
@@ -235,7 +239,7 @@ report "$CONFROOT" "$(probe 'printf "%s\n" "$SESSION_DATA"' CLAUDE_CONFIG_DIR="$
 chmod 666 "$FCFG/session.conf"
 report "$FCFG/session-usage" "$(probe 'printf "%s\n" "$SESSION_DATA"' CLAUDE_CONFIG_DIR="$FCFG" 2>/dev/null)" \
     "a world-writable session.conf is not sourced"
-report yes "$(probe 'printf "%s\n" "$SESSION_DATA"' CLAUDE_CONFIG_DIR="$FCFG" 2>&1 >/dev/null | grep -q 'session.conf' && echo yes || echo no)" \
+report yes "$(probe 'printf "%s\n" "$SESSION_DATA"' CLAUDE_CONFIG_DIR="$FCFG" 2>&1 >/dev/null | grepq 'session.conf' && echo yes || echo no)" \
     "... and says so on stderr, naming the file"
 chmod 620 "$FCFG/session.conf"
 report "$FCFG/session-usage" "$(probe 'printf "%s\n" "$SESSION_DATA"' CLAUDE_CONFIG_DIR="$FCFG" 2>/dev/null)" \
@@ -563,13 +567,13 @@ else
             "case 11: '$bad' refuses (mktime would answer about another day)"
     done
     for good in '2026-02-28 00:00' '2024-02-29 00:00' '2026-12-31 00:00'; do
-        report yes "$(epoch_of "$good" | grep -qE '^[0-9]+$' && echo yes || echo no)" \
+        report yes "$(epoch_of "$good" | grepq -E '^[0-9]+$' && echo yes || echo no)" \
             "case 11: '$good' is a real date and still resolves"
     done
     report "$(date -d '2026-03-01 00:00' +%s)" "$(epoch_of '2026-02-28 +1 day')" \
         "case 11: the +1 day arm validates the date it was given, not the day after it"
     refusal=$( ( epoch_of '2026-02-30 00:00' ) 2>&1 >/dev/null )
-    report yes "$(printf '%s' "$refusal" | grep -q 'YYYY-MM-DD 00:00' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$refusal" | grepq 'YYYY-MM-DD 00:00' && echo yes || echo no)" \
         "case 11: ... through the same refusal that names the accepted shapes"
     report yes "$( ( epoch_of 'three fridays hence' >/dev/null 2>&1 ); [ $? -ne 0 ] && echo yes || echo no )" \
         "case 11: GNU date's refusal of unparseable free text propagates (the CLI turns it into exit 2)"
@@ -583,7 +587,7 @@ else
     rc=$( PATH="$DSTUB:$PATH"; ( epoch_of '3 days ago 00:00' >/dev/null 2>&1 ); echo $? )
     msg=$( PATH="$DSTUB:$PATH"; ( epoch_of '3 days ago 00:00' ) 2>&1 >/dev/null )
     report 2 "$rc" "case 11: without GNU date, free text exits 2 rather than guessing"
-    report yes "$(printf '%s' "$msg" | grep -q "YYYY-MM-DD 00:00" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$msg" | grepq "YYYY-MM-DD 00:00" && echo yes || echo no)" \
         "case 11: ... and the refusal names the shapes it does accept"
     report "$(date -d '2026-08-01 00:00' +%s)" "$( PATH="$DSTUB:$PATH"; epoch_of '2026-08-01 00:00' )" \
         "case 11: the named shapes still work without GNU date"
@@ -596,7 +600,7 @@ report yes "$([ "$n1" -ge $(( n2 - 2 )) ] && [ "$n1" -le $(( n2 + 2 )) ] && echo
     "now_epoch without SESSION_NOW is the wall clock"
 if have perl; then
     ms=$(epoch_ms)
-    report yes "$(printf '%s' "$ms" | grep -qE '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$ms" | grepq -E '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
         "epoch_ms prints seconds with milliseconds (never a literal %3N)"
 else
     skip "epoch_ms" "no perl"
@@ -772,7 +776,7 @@ report 1 "$( (proc_ppid 0 >/dev/null 2>&1); echo $? )" "proc_ppid of a pid that 
 env SESSION_TEST_MARK=hello-marker sleep 30 &
 kid=$!
 wait_cmdline "$kid" '^sleep 30'
-report yes "$(proc_cmdline "$kid" | tr '\n' ' ' | grep -q 'sleep 30' && echo yes || echo no)" \
+report yes "$(proc_cmdline "$kid" | tr '\n' ' ' | grepq 'sleep 30' && echo yes || echo no)" \
     "proc_cmdline gives one argv word per line"
 report "hello-marker" "$(proc_env "$kid" SESSION_TEST_MARK)" "proc_env reads a variable out of another process"
 report "" "$(proc_env "$kid" SESSION_TEST_NOT_SET)" "proc_env is empty for a variable that is not set"
@@ -782,7 +786,7 @@ report "" "$(proc_env "$kid" SESSION_TEST_NOT_SET)" "proc_env is empty for a var
 if ps -o ppid= -p $$ >/dev/null 2>&1; then
     report "$PPID" "$( session_have_proc() { return 1; }; proc_ppid $$ )" \
         "proc_ppid falls back to ps"
-    report yes "$( session_have_proc() { return 1; }; proc_cmdline "$kid" | tr '\n' ' ' | grep -q 'sleep' && echo yes || echo no )" \
+    report yes "$( session_have_proc() { return 1; }; proc_cmdline "$kid" | tr '\n' ' ' | grepq 'sleep' && echo yes || echo no )" \
         "proc_cmdline falls back to ps"
 else
     skip "proc_* ps fallback" "this ps does not take -o ppid= -p"
@@ -1139,15 +1143,15 @@ else
     W10b=$(world); mklogin "$W10b" me@example.com
     out=$( (sess "$W10b" >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 10: the overview without a cache exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'no cache at' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'no cache at' && echo yes || echo no)" \
         "case 10: ... naming the file it looked for"
-    report yes "$(printf '%s' "$out" | grep -q "$W10b/data" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq "$W10b/data" && echo yes || echo no)" \
         "case 10: ... under the injected data root, not a built-in one"
 
     # --compact never errors: it is wired into a prompt hook.
     out=$(sess "$W10b" -- --compact); rc=$?
     report 0 "$rc" "case 10: --compact without a cache still exits 0"
-    report yes "$(printf '%s' "$out" | grep -q 'Claude usage limits' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'Claude usage limits' && echo yes || echo no)" \
         "case 10: ... and still prints its self-identifying line"
 fi
 }
@@ -1197,7 +1201,7 @@ else
     mkcache "$W14" a@example.com 12 34 $(( NOWI + 600 )) $(( NOWI + 6000 ))
     out=$(sess "$W14" SESSION_ACCOUNTS_DIR="$V" -- account 2>&1); rc=$?
     report 0 "$rc" "case 14: account list exits 0"
-    report yes "$(printf '%s' "$out" | grep -q 'a@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'a@example.com' && echo yes || echo no)" \
         "case 14: ... listing the vaulted login"
     report "12% 34% now" "$(acol a@example.com 3) $(acol a@example.com 5) $(acol a@example.com 8)" \
         "case 14: ... with that login's cached headroom in the 5H and WEEK columns, and its age (a portable stat)"
@@ -1209,7 +1213,7 @@ else
     out=$(sess "$W14" SESSION_ACCOUNTS_DIR="$V" -- account 2>&1)
     report "n/a ? 34%" "$(acol b@example.com 3) $(acol b@example.com 4) $(acol b@example.com 5)" \
         "case 14: a cache with no 5h window lists it as n/a beside the weekly it does carry"
-    report no "$(printf '%s' "$out" | grep -qF -- '-1%' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq -F -- '-1%' && echo yes || echo no)" \
         "case 14: ... and no -1% appears anywhere in the listing"
 
     # A login whose sign-in has ended (refresh and access token both past) has
@@ -1228,16 +1232,16 @@ else
         "case 14: a login whose sign-in has ended lists as out"
     report live "$(printf '%s\n' "$out" | awk '$3 == "a@example.com" { print $1 }')" \
         "case 14: ... beside the live one, still marked live"
-    report yes "$(printf '%s' "$out" | grep -q 'sign-in has ended' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'sign-in has ended' && echo yes || echo no)" \
         "case 14: ... under a line saying what out means"
     out=$( (sess "$W14e" SESSION_ACCOUNTS_DIR="$V14e" -- account use old@ >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14: account use refuses a login whose sign-in has ended"
-    report yes "$(printf '%s' "$out" | grep -q 'run /login' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'run /login' && echo yes || echo no)" \
         "case 14: ... naming /login as the way back"
     report tok-a "$(jq -r '.claudeAiOauth.accessToken' "$W14e/cfg/.credentials.json")" \
         "case 14: ... and installing nothing"
     out=$(sess "$W14" SESSION_ACCOUNTS_DIR="$V" -- account 2>&1)
-    report no "$(printf '%s' "$out" | grep -q 'sign-in has ended' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'sign-in has ended' && echo yes || echo no)" \
         "case 14: a listing with no ended sign-in carries no such line"
     # The live login, working, whose saved copy reads as ended (renewed since
     # the vault last saw it): it is already installed, not refused.
@@ -1248,7 +1252,7 @@ else
     cp "$V14e/old@example.com.json" "$V14l/"
     out=$(sess "$W14l" SESSION_ACCOUNTS_DIR="$V14l" -- account use old@ 2>&1); rc=$?
     report 0 "$rc" "case 14: account use on the working live login whose saved copy has ended exits 0"
-    report yes "$(printf '%s' "$out" | grep -q 'already on old@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'already on old@example.com' && echo yes || echo no)" \
         "case 14: ... saying it is already on it"
 
     # The macOS shape: credentials live in the Keychain, so there is no
@@ -1260,15 +1264,15 @@ else
     mkcache "$M14" a@example.com 12 34 $(( NOWI + 600 )) $(( NOWI + 6000 ))
     out=$( (sess "$M14" SESSION_ACCOUNTS_DIR="$MV" -- account use a@ >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [macOS shape]: account use refuses without .credentials.json"
-    report yes "$(printf '%s' "$out" | grep -q 'Keychain' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'Keychain' && echo yes || echo no)" \
         "case 14 [macOS shape]: ... naming the Keychain as the reason"
     out=$( (sess "$M14" SESSION_ACCOUNTS_DIR="$MV" -- account save >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [macOS shape]: account save exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'nothing to save' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'nothing to save' && echo yes || echo no)" \
         "case 14 [macOS shape]: ... saying there is nothing to save"
     out=$(sess "$M14" SESSION_ACCOUNTS_DIR="$MV" -- account 2>&1); rc=$?
     report 0 "$rc" "case 14 [macOS shape]: account list still works"
-    report yes "$(printf '%s' "$out" | grep -q 'a@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'a@example.com' && echo yes || echo no)" \
         "case 14 [macOS shape]: ... and still lists the vault"
 
     # One email, two organisations: a personal Max plan and a Team seat. Their
@@ -1475,7 +1479,7 @@ else
 
     out=$( (sess "$W14b" SESSION_ACCOUNTS_DIR="$V2" -- account use me@example >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [same email]: a substring both names contain is ambiguous"
-    report yes "$(printf '%s' "$out" | grep -q 'matches 2 logins' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'matches 2 logins' && echo yes || echo no)" \
         "case 14 [same email]: ... and says so"
     out=$(sess "$W14b" SESSION_ACCOUNTS_DIR="$V2" -- account use me@example.com 2>&1); rc=$?
     report 0 "$rc" "case 14 [same email]: the whole name selects the plan although it is a prefix of the seat's name"
@@ -1513,7 +1517,7 @@ else
         "case 14 [numbers]: ... selecting the plan by its row number"
     out=$( (sess "$W14b" SESSION_ACCOUNTS_DIR="$V2" -- account use 3 >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [numbers]: a number past the end exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'no login numbered 3' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'no login numbered 3' && echo yes || echo no)" \
         "case 14 [numbers]: ... and says so"
     out=$( (sess "$W14b" SESSION_ACCOUNTS_DIR="$V2" -- account use 0 >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [numbers]: 0 is not a row"
@@ -1665,7 +1669,7 @@ else
             "case 15: ... the git branch checked out in its cwd"
         report "" "$(printf '%s' "$out" | jq -r '.[0].tmux')" \
             "case 15: ... empty fields before it do not shift it"
-        report yes "$(sess "$W15" -- peers | grep -q 'worktree-demo' && echo yes || echo no)" \
+        report yes "$(sess "$W15" -- peers | grepq 'worktree-demo' && echo yes || echo no)" \
             "case 15: ... shown in the table too"
     else
         skip "case 15: peers branch" "no git"
@@ -1705,7 +1709,7 @@ else
     printf '%s\t%s\ttitle\n' "$UUID2" "$TMP" > "$W15/data/resume-queue.tsv"
     out=$( (sess "$W15" PATH="$NOTMUX" -- resume >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 15: a real resume without tmux refuses"
-    report yes "$(printf '%s' "$out" | grep -q 'tmux' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'tmux' && echo yes || echo no)" \
         "case 15: ... naming tmux"
     rm -f "$W15/data/resume-queue.tsv"
     out=$( (sess "$W15" PATH="$NOTMUX" -- reboot -n >/dev/null) 2>&1 ); rc=$?
@@ -1801,7 +1805,7 @@ FAKETMUX16
     report "in	pts/9	vsc-worktree	%14	$UUID" \
         "$(awk -F'\t' 'NR==1{print $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6}' "$W16/data/focus-log.tsv")" \
         "case 16 [in]: the row carries event, client, tmux session, pane and the pane map's session id"
-    report yes "$(awk -F'\t' 'NR==1{print $1}' "$W16/data/focus-log.tsv" | grep -qE '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
+    report yes "$(awk -F'\t' 'NR==1{print $1}' "$W16/data/focus-log.tsv" | grepq -E '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
         "case 16 [in]: stamped with millisecond precision"
 
     : > "$W16/data/focus-log.tsv"
@@ -1862,7 +1866,7 @@ BSDDATE
     : > "$W16/data/focus-log.tsv"
     printf 'vsc-worktree\t%%14\n' > "$FT16/clients_pane"
     sess "$W16" PATH="$BSDD:$FT16:$PATH" -- --focus-mark in pts/9 >/dev/null 2>&1
-    report yes "$(awk -F'\t' 'NR==1{print $1}' "$W16/data/focus-log.tsv" | grep -qE '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
+    report yes "$(awk -F'\t' 'NR==1{print $1}' "$W16/data/focus-log.tsv" | grepq -E '^[0-9]{10}\.[0-9]{3}$' && echo yes || echo no)" \
         "case 16: the millisecond stamp survives a date(1) without %N"
 
     # A background session (a /fork, a launched job) runs in a daemon process
@@ -2008,7 +2012,7 @@ else
             "case 5: session $sub --hook is a query like any other"
     done
     out=$(printf '%s' "$HOOKIN" | sess "$W5" -- time --hook 2>&1); rc=$?
-    report "2 yes 0" "$rc $(printf '%s' "$out" | grep -q "unknown arg '--hook'" && echo yes || echo no) $(grep -c . "$W5/data/turn-log.tsv")" \
+    report "2 yes 0" "$rc $(printf '%s' "$out" | grepq "unknown arg '--hook'" && echo yes || echo no) $(grep -c . "$W5/data/turn-log.tsv")" \
         "case 5: ... and session time --hook is refused, logging nothing"
 
     # A payload without a prompt id still logs the start.
@@ -2137,7 +2141,7 @@ else
     W6b=$(world)
     out=$( (sess "$W6b" SESSION_NOW=$NOON -- time --json >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 6: with no turn log at all, time exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'no turn log yet' && echo yes || echo no)" "case 6: ... saying so"
+    report yes "$(printf '%s' "$out" | grepq 'no turn log yet' && echo yes || echo no)" "case 6: ... saying so"
 fi
 }
 
@@ -2213,7 +2217,7 @@ else
         $(( OLD + 3600 )) "$UUID" $(( OLD + 3660 )) "$UUID" > "$W8c/data/archive/turn-log.tsv"
     out=$(sess "$W8c" SESSION_NOW=$NOON -- time --date "$(fmt_epoch "$OLD" %F)"); rc=$?
     report 0 "$rc" "case 8: --date 30 days back exits 0"
-    report yes "$(printf '%s' "$out" | grep -q 'turns    1 closed' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'turns    1 closed' && echo yes || echo no)" \
         "case 8: ... reading the archive for a day past the retention horizon"
     report 1 "$(printf '%s' "$out" | grep -cE '^    [0-9][0-9]:[0-9][0-9]  ' || true)" \
         "case 8: ... and the per-turn tail comes from the archive too, not just the live file"
@@ -2267,7 +2271,7 @@ else
         gnu=$(sess "$W11" SESSION_NOW=$NOON -- $args 2>&1)
         bsd=$(sess "$W11" SESSION_NOW=$NOON PATH="$BSD11:$PATH" -- $args 2>&1)
         report "$gnu" "$bsd" "case 11: \`session $args\` reads the same with and without GNU date"
-        report yes "$(printf '%s' "$gnu" | grep -q 'session time' && echo yes || echo no)" \
+        report yes "$(printf '%s' "$gnu" | grepq 'session time' && echo yes || echo no)" \
             "case 11: ... and \`session $args\` actually produced a report (not two matching errors)"
     done
 fi
@@ -2282,7 +2286,7 @@ if have jq; then
     NOPERL=$(minipath perl)
     out=$( (sess "$WNP" PATH="$NOPERL" SESSION_NOW=$NOON -- time >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "case 11: without perl, session time refuses rather than reporting all of history as today"
-    report yes "$(printf '%s' "$out" | grep -q 'day boundary' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'day boundary' && echo yes || echo no)" \
         "case 11: ... naming the day boundary as what it could not resolve"
 else
     skip "case 11: the no-perl refusal" "no jq"
@@ -2396,7 +2400,7 @@ ASCEOF
     mkcache "$W17" me@example.com 95 10 $(( NOWI + 6 )) $(( NOWI + 8 ))
     err=$( (printf '%s' "$REW" | claude_sess "$W17" -- --rewake-waiter >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "case 17: a cap death arms the waiter, which exits 2 at the reset"
-    report yes "$(printf '%s' "$err" | grep -q 'reset to 0%' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$err" | grepq 'reset to 0%' && echo yes || echo no)" \
         "case 17: ... with the wake-up text on stderr"
     report absent "$([ -e "$W17/data/sessions/$UUID.rewaiter" ] && echo present || echo absent)" \
         "case 17: ... and clears its pidfile on the way out"
@@ -2447,7 +2451,7 @@ ASCEOF
     err=$( (printf '{"session_id":"%s","hook_event_name":"StopFailure","error_type":"rate_limit"}' "$UUID" \
           | claude_sess "$W17" -- --rewake-waiter >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "case 17: a Fable window that has already reset does not retarget the wait"
-    report yes "$(printf '%s' "$err" | grep -q '5h rate-limit window has reset' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$err" | grepq '5h rate-limit window has reset' && echo yes || echo no)" \
         "case 17: ... which still wakes on the 5h reset"
     rm -f "$W17/data/fable.me@example.com.json"
 
@@ -2524,9 +2528,9 @@ else
     out=$(printf '%s' "$HOOKIN18" | sess "$W18" -- --hook 2>/dev/null)
     t=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.sessionTitle // ""')
     report 80 "$(printf '%s' "$t" | wc -c | tr -d ' ')" "case 18: a 300-character title is promoted at 80 characters"
-    report no "$(printf '%s' "$t" | grep -q '[[:cntrl:]]' && echo yes || echo no)" \
+    report no "$(printf '%s' "$t" | grepq '[[:cntrl:]]' && echo yes || echo no)" \
         "case 18: ... with the control characters stripped"
-    report yes "$(printf '%s' "$t" | grep -q '^Badtitlehere ' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$t" | grepq '^Badtitlehere ' && echo yes || echo no)" \
         "case 18: ... and the readable text kept"
 
     # The bound is 80 characters, not bytes: a multibyte title is cut between
@@ -2578,7 +2582,7 @@ else
     report yes "$(grep -q 'new' "$W12/data/turn-log.tsv" && echo yes || echo no)" \
         "case 12: ... and keeping the recent ones live"
     # The session-end row itself is still appended.
-    report yes "$(awk -F'\t' '$3=="x"' "$W12/data/turn-log.tsv" | grep -q . && echo yes || echo no)" \
+    report yes "$(awk -F'\t' '$3=="x"' "$W12/data/turn-log.tsv" | grepq . && echo yes || echo no)" \
         "case 12: ... after logging its own session-end row"
 fi
 }
@@ -2629,9 +2633,9 @@ else
     for lbl in 'data root' 'on PATH' 'cache' 'turn log' 'time --json' 'statusLine' 'session id' 'auto-resume' 'platform'; do
         report ok "$(dstate "$out" "$lbl")" "case 19 [wired]: $lbl"
     done
-    report yes "$(printf '%s' "$out" | grep -q '2.1.233' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '2.1.233' && echo yes || echo no)" \
         "case 19 [wired]: the cache's Claude Code version is printed"
-    report yes "$(printf '%s' "$out" | grep -q "$W19/data" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq "$W19/data" && echo yes || echo no)" \
         "case 19 [wired]: the resolved data root is printed, so a wrong one is visible"
 
     # ── a fresh install: pending everywhere, and pending is not a failure ────
@@ -2652,7 +2656,7 @@ else
     out=$(doctor19 "$W19" "$CW2"); rc=$?
     report 1 "$rc" "case 19 [foreign statusLine]: exits 1"
     report FAIL "$(dstate "$out" statusLine)" "case 19 [foreign statusLine]: the statusLine check fails"
-    report yes "$(printf '%s' "$out" | grep -q "$CW2/.claude/settings.json" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq "$CW2/.claude/settings.json" && echo yes || echo no)" \
         "case 19 [foreign statusLine]: naming the file that set it"
 
     # A statusLine of ours pointing at a file that is not there.
@@ -2661,7 +2665,7 @@ else
         > "$CW3/.claude/settings.json"
     out=$(doctor19 "$W19" "$CW3")
     report FAIL "$(dstate "$out" statusLine)" "case 19 [missing statusLine file]: fails"
-    report yes "$(printf '%s' "$out" | grep -q 'does not exist' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'does not exist' && echo yes || echo no)" \
         "case 19 [missing statusLine file]: saying so"
 
     # ── a cache frozen while a session is live: the statusline is not rendering
@@ -2799,7 +2803,7 @@ else
         "F2: ... which watched_s, computed from the same spans, agrees with"
     # The same invocation's other two renderings already agreed; now all three do.
     report yes "$(sess "$WF2" SESSION_NOW=$NOON -- time --date "$(fmt_epoch "$OLDD" %F)" \
-        | grep -q 'attended 1m40s' && echo yes || echo no)" \
+        | grepq 'attended 1m40s' && echo yes || echo no)" \
         "F2: ... and the text view still says the same thing"
 
     # A machine that is tracking focus but saw no focused minute in the window
@@ -2887,7 +2891,7 @@ else
     # do with the turn log, which has rows and which check 4 reports as ok.
     out=$(doctor19 "$WF4" "$CW" PATH="$NOPERL4:$B19")
     report FAIL "$(dstate "$out" 'time --json')" "F4: a failing time --json is a FAIL, not a pending"
-    report no "$(printf '%s' "$out" | grep -q 'no turn log to report on' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'no turn log to report on' && echo yes || echo no)" \
         "F4: ... and the doctor does not claim there is no turn log over a populated one"
     report ok "$(dstate "$out" 'turn log')" "F4: ... which the turn-log check on the same run calls ok"
 fi
@@ -2904,7 +2908,7 @@ else
     out=$(doctor19 "$WF5" "$CW"); rc=$?
     report 1 "$rc" "F5: a settings.json jq cannot parse exits 1"
     report FAIL "$(dstate "$out" settings)" "F5: ... reported as a FAIL on the settings line"
-    report no "$(printf '%s' "$out" | grep -qE '^  pending +statusLine +none configured' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq -E '^  pending +statusLine +none configured' && echo yes || echo no)" \
         "F5: ... and the statusLine check no longer reads as \"nothing configured yet\""
     report FAIL "$(dstate "$out" auto-resume)" "F5: ... nor auto-resume as \"off\""
 
@@ -2933,12 +2937,12 @@ else
     printf 'SESSION_DATA_DIR="${SESSION_DATA_DIR:-/x\n' > "$WF5b/cfg/session.conf"
     out=$(doctor19 "$WF5b" "$CW"); rc=$?
     report 1 "$rc" "F5: a session.conf that is not valid shell exits 1"
-    report yes "$(printf '%s' "$out" | grep -qE '^  FAIL +session.conf' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq -E '^  FAIL +session.conf' && echo yes || echo no)" \
         "F5: ... on its own line"
     # Control: a well-formed conf is not flagged.
     printf 'SESSION_DATA_DIR="${SESSION_DATA_DIR:-%s}"\n' "$WF5b/data" > "$WF5b/cfg/session.conf"
     out=$(doctor19 "$WF5b" "$CW")
-    report no "$(printf '%s' "$out" | grep -qE '^  FAIL +session.conf' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq -E '^  FAIL +session.conf' && echo yes || echo no)" \
         "F5: ... and a well-formed one is not (the control)"
 fi
 }
@@ -3088,13 +3092,13 @@ STATEOF
     out=$(sess "$WF7" PATH="$STATSTUB:$FT7:$PATH" -- resume --scan 999 -n 2>&1)
     report 1 "$(printf '%s' "$out" | grep -c 'would reopen' || true)" \
         "F7: a transcript whose mtime cannot be read is skipped, not offered"
-    report yes "$(printf '%s' "$out" | grep -q "${S7B%%-*}" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq "${S7B%%-*}" && echo yes || echo no)" \
         "F7: ... and the one that can be read is still offered"
     # Control: with a working stat both are offered, newest first.
     out=$(sess "$WF7" PATH="$FT7:$PATH" -- resume --scan 999 -n 2>&1)
     report 2 "$(printf '%s' "$out" | grep -c 'would reopen' || true)" \
         "F7: ... while a working stat offers both (the control)"
-    report yes "$(printf '%s' "$out" | grep -m1 'would reopen' | grep -q "${S7A%%-*}" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | awk '/would reopen/ && !n++' | grepq "${S7A%%-*}" && echo yes || echo no)" \
         "F7: ... newest first"
 fi
 }
@@ -3111,7 +3115,7 @@ else
     NOTMUX2=$(minipath tmux)
     out=$( (sess "$WS2" PATH="$NOTMUX2" -- reboot -h >/dev/null) 2>&1 ); rc=$?
     report 0 "$rc" "S2: reboot -h answers without tmux"
-    report yes "$(printf '%s' "$out" | grep -q 'Usage: session reboot' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'Usage: session reboot' && echo yes || echo no)" \
         "S2: ... with its usage"
     out=$( (sess "$WS2" PATH="$NOTMUX2" -- resume -h >/dev/null) 2>&1 ); rc=$?
     report 0 "$rc" "S2: resume -h answers without tmux"
@@ -3121,9 +3125,9 @@ else
     # the replay.
     out=$( (sess "$WS2" PATH="$NOTMUX2" -- reboot -y >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "S2: a real reboot without tmux still refuses"
-    report yes "$(printf '%s' "$out" | grep -q 'session resume' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'session resume' && echo yes || echo no)" \
         "S2: ... naming the replay as what needs it"
-    report no "$(printf '%s' "$out" | grep -q 'live in it' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'live in it' && echo yes || echo no)" \
         "S2: ... and no longer claiming the sessions live in tmux"
 fi
 }
@@ -3159,11 +3163,11 @@ else
     # reaches when auditing a past day.
     out=$( (sess "$WT1" PATH="$NOPERL1" SESSION_NOW=$NOON -- time --date 2026-08-01 >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "L1-1: --date on a host that cannot resolve a day exits 2"
-    report no "$(printf '%s' "$out" | grep -q 'is not a date I can parse' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'is not a date I can parse' && echo yes || echo no)" \
         "L1-1: ... without blaming a date that is fine"
-    report yes "$(printf '%s' "$out" | grep -q 'day boundary' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'day boundary' && echo yes || echo no)" \
         "L1-1: ... naming the day boundary as what could not be resolved"
-    report yes "$(printf '%s' "$out" | grep -q -- "--date '2026-08-01'" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq -- "--date '2026-08-01'" && echo yes || echo no)" \
         "L1-1: ... and the day it was asked for"
     # Control: the same date on a host that can resolve it is answered.
     report 60 "$(sess "$WT1" SESSION_NOW=$NOON -- time --date "$(fmt_epoch "$DAY0" %F)" --json | jq -r '.active_s')" \
@@ -3175,9 +3179,9 @@ else
     printf '#!/bin/sh\ncase "${1:-}" in -d) exit 1;; esac\nexec %s "$@"\n' "$(command -v date)" > "$BSDT/date"
     chmod +x "$BSDT/date"
     out=$( (sess "$WT1" PATH="$BSDT:$PATH" SESSION_NOW=$NOON -- time --date 'three fridays hence' >/dev/null) 2>&1 )
-    report yes "$(printf '%s' "$out" | grep -q "YYYY-MM-DD" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq "YYYY-MM-DD" && echo yes || echo no)" \
         "L1-1: free text without GNU date still names the shapes that are accepted"
-    report no "$(printf '%s' "$out" | grep -q 'is not a date I can parse' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'is not a date I can parse' && echo yes || echo no)" \
         "L1-1: ... and is not followed by a vaguer second opinion"
 
     # Those shapes are --date's, not the lib's. epoch_of takes five and
@@ -3217,18 +3221,18 @@ else
     # indistinguishable — and the old wording asserted the conf had won while
     # printing the environment's root beside it.
     out=$(doctor19 "$WT2" "$CW" SESSION_DATA_DIR="$WT2/data")
-    report yes "$(printf '%s' "$out" | grep -qE "^  ok +data root +$WT2/data " && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq -E "^  ok +data root +$WT2/data " && echo yes || echo no)" \
         "L1-2: the data-root line names the root that actually resolved"
-    report no "$(printf '%s' "$out" | grep -q 'set by .*session.conf' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'set by .*session.conf' && echo yes || echo no)" \
         "L1-2: ... without claiming session.conf is what set it"
-    report yes "$(printf '%s' "$out" | grep -q 'also sets' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'also sets' && echo yes || echo no)" \
         "L1-2: ... while still naming session.conf as a candidate"
     # Control: with no conf at all, the environment is named on its own.
     rm -f "$WT2/cfg/session.conf"
     out=$(doctor19 "$WT2" "$CW" SESSION_DATA_DIR="$WT2/data")
-    report yes "$(printf '%s' "$out" | grep -q 'from SESSION_DATA_DIR' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'from SESSION_DATA_DIR' && echo yes || echo no)" \
         "L1-2: with no conf, the variable is named on its own (the control)"
-    report no "$(printf '%s' "$out" | grep -q 'also sets' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'also sets' && echo yes || echo no)" \
         "L1-2: ... and no candidate is invented"
 fi
 }
@@ -3296,13 +3300,13 @@ else
     mkcache "$WCW" me@example.com 90 20 $(( NOWI - 600 )) $(( NOWI - 6000 ))
     out=$(sess "$WCW" -- --wait 5h); rc=$?
     report 0 "$rc" "cov: --wait 5h with a target already past returns at once"
-    report yes "$(printf '%s' "$out" | grep -q '5-hour usage window reset' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '5-hour usage window reset' && echo yes || echo no)" \
         "cov: ... naming the window"
-    report yes "$(printf '%s' "$out" | grep -q 'already past it' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'already past it' && echo yes || echo no)" \
         "cov: ... and saying the snapshot was already past it rather than implying it waited"
     out=$(sess "$WCW" -- --wait week); rc=$?
     report 0 "$rc" "cov: --wait week likewise"
-    report yes "$(printf '%s' "$out" | grep -q 'weekly usage window reset' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'weekly usage window reset' && echo yes || echo no)" \
         "cov: ... naming the weekly window"
 
     # No reset timestamp at all: there is nothing to wait for, and guessing
@@ -3310,7 +3314,7 @@ else
     mkcache "$WCW" me@example.com 90 20 0 0
     out=$( (sess "$WCW" -- --wait 5h >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "cov: --wait with no reset timestamp in the cache refuses"
-    report yes "$(printf '%s' "$out" | grep -q 'cannot wait' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'cannot wait' && echo yes || echo no)" \
         "cov: ... saying so"
 fi
 }
@@ -3359,10 +3363,10 @@ else
 
     out=$(sess "$WCU" -- usage); rc=$?
     report 0 "$rc" "cov: the text rendering exits 0"
-    report yes "$(printf '%s' "$out" | grep -q "$UUID" && echo yes || echo no)" "cov: ... naming the session"
+    report yes "$(printf '%s' "$out" | grepq "$UUID" && echo yes || echo no)" "cov: ... naming the session"
     out=$(sess "$WCU" -- usage --all); rc=$?
     report 0 "$rc" "cov: usage --all exits 0"
-    report yes "$(printf '%s' "$out" | grep -q 'tracked' && echo yes || echo no)" "cov: ... with the tracked totals row"
+    report yes "$(printf '%s' "$out" | grepq 'tracked' && echo yes || echo no)" "cov: ... with the tracked totals row"
 
     # A log with rows, none of them this login's: nothing tracked, which is
     # not the same as no log at all.
@@ -3442,7 +3446,7 @@ else
     report 0 "$rc" "cov: time --all exits 0"
     report 2 "$(printf '%s' "$out" | grep -cE '^  [0-9a-f]{8} ' || true)" \
         "cov: ... one row per session with turns today"
-    report yes "$(printf '%s' "$out" | grep -q '^  you ' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '^  you ' && echo yes || echo no)" \
         "cov: ... plus the wall-clock union row"
 
     out=$(sess "$WCT" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=600 -- time --spans); rc=$?
@@ -3456,7 +3460,7 @@ else
         $(( DAY0 + 6000 )) 33333333-3333-3333-3333-333333333333 \
         $(( DAY0 + 6100 )) 33333333-3333-3333-3333-333333333333 >> "$WCT/data/focus-log.tsv"
     out=$(sess "$WCT" SESSION_NOW=$NOON SESSION_ATTEND_GRACE=600 -- time --all)
-    report yes "$(printf '%s' "$out" | grep -q '^  33333333 ' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '^  33333333 ' && echo yes || echo no)" \
         "cov: an attended-only session still gets a row"
 fi
 }
@@ -3636,7 +3640,7 @@ else
     # A typo in a guard spec has to error rather than silently disable pacing.
     out=$( (sess "$WCM" FIVE_GUARD=lienar -- --guard >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "cov: a malformed FIVE_GUARD exits 2"
-    report yes "$(printf '%s' "$out" | grep -q 'invalid FIVE_GUARD' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'invalid FIVE_GUARD' && echo yes || echo no)" \
         "cov: ... naming the variable and the accepted forms"
     out=$( (sess "$WCM" WEEK_GUARD='pow:x' -- --guard >/dev/null) 2>&1 ); rc=$?
     report 2 "$rc" "cov: a malformed power curve exits 2 too"
@@ -3646,13 +3650,13 @@ else
     # --compact over a populated cache: the frugal one-line read of the limits.
     out=$(sess "$WCM" -- --compact); rc=$?
     report 0 "$rc" "cov: --compact over a populated cache exits 0"
-    report yes "$(printf '%s' "$out" | grep -q '5h 50% used' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '5h 50% used' && echo yes || echo no)" \
         "cov: ... carrying the five-hour percentage"
-    report yes "$(printf '%s' "$out" | grep -q 'wk 20% used' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'wk 20% used' && echo yes || echo no)" \
         "cov: ... and the weekly one"
-    report yes "$(printf '%s' "$out" | grep -q 'resets to 0% in' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'resets to 0% in' && echo yes || echo no)" \
         "cov: ... with the countdown worded as a reset, not a deadline"
-    report yes "$(printf '%s' "$out" | grep -q '· account me@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '· account me@example.com' && echo yes || echo no)" \
         "cov: ... and the account tag, since this config dir is not the primary one"
     report 1 "$(printf '%s' "$out" | grep -c . )" "cov: ... on exactly one line"
 fi
@@ -3713,7 +3717,7 @@ WTEOF
     # The other consumers of a usage figure never read it.
     NOWI=$(date +%s)
     out=$(sess "$WWT" USAGE_WARN_PCT=ninety -- --compact); rc=$?
-    report "0 yes" "$rc $(printf '%s' "$out" | grep -q '5h 95% used' && echo yes || echo no)" \
+    report "0 yes" "$rc $(printf '%s' "$out" | grepq '5h 95% used' && echo yes || echo no)" \
         "warn-thr: --compact prints its line whatever USAGE_WARN_PCT holds"
 fi
 }
@@ -3741,13 +3745,13 @@ GSEOF
         # The paths that print or apply a guard cap refuse, naming the variable.
         for args in "--guard" "--json" "" "--wait guard"; do
             err=$( (sess "$WGS" "$bad" -- $args >/dev/null) 2>&1 ); rc=$?
-            report "2 yes" "$rc $(printf '%s' "$err" | grep -q "invalid $var=" && echo yes || echo no)" \
+            report "2 yes" "$rc $(printf '%s' "$err" | grepq "invalid $var=" && echo yes || echo no)" \
                 "guard-scope: $bad refuses ${args:-the overview}, naming the variable"
         done
         # The ones that never read a spec go on.
         for args in "--compact" "--wait 5h" "usage" "usage --all --json" "time --json" "whoami --id"; do
             out=$( (sess "$WGS" "$bad" -- $args) 2>&1 ); rc=$?
-            report "0 no" "$rc $(printf '%s' "$out" | grep -q 'invalid' && echo yes || echo no)" \
+            report "0 no" "$rc $(printf '%s' "$out" | grepq 'invalid' && echo yes || echo no)" \
                 "guard-scope: $bad does not stop $args"
         done
         # The prompt hook logs its turn.
@@ -3762,7 +3766,7 @@ GSEOF
                 CLAUDE_CODE_SESSION_ID="$UUID" $bad \
                 bash -c 'exec -a claude bash "$@"' _ "$TMP/gs-asclaude.sh" "$BIN" --rewake-waiter >/dev/null) 2>&1 ); rc=$?
         report "2 1" "$rc $(printf '%s\n' "$err" | grep -c .)" "guard-scope: $bad does not stop the waiter, whose wake-up is the only line on its channel"
-        report yes "$(printf '%s' "$err" | grep -q '5h rate-limit window has reset' && echo yes || echo no)" "guard-scope: ... and it names the window"
+        report yes "$(printf '%s' "$err" | grepq '5h rate-limit window has reset' && echo yes || echo no)" "guard-scope: ... and it names the window"
         mkcache "$WGS" me@example.com 95 20 $(( NOWI - 600 )) $(( NOWI + 6000 ))
         printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' $(( NOWI - 60 )) "$UUID" $(( NOWI - 30 )) "$UUID" > "$WGS/data/turn-log.tsv"
     done
@@ -3775,13 +3779,13 @@ GSEOF
     WGN=$(world); mklogin "$WGN" me@example.com
     for args in "--guard" "--json" "" "--wait guard"; do
         err=$( (sess "$WGN" FIVE_GUARD=lienar -- $args >/dev/null) 2>&1 ); rc=$?
-        report "2 yes" "$rc $(printf '%s' "$err" | grep -q "invalid FIVE_GUARD=" && echo yes || echo no)" \
+        report "2 yes" "$rc $(printf '%s' "$err" | grepq "invalid FIVE_GUARD=" && echo yes || echo no)" \
             "guard-scope: with no cache a malformed spec refuses ${args:-the overview} with 2"
         (sess "$WGN" -- $args >/dev/null 2>&1); rc=$?
         report 1 "$rc" "guard-scope: ... where a good one gets the no-cache exit 1"
     done
     out=$( (sess "$WGN" FIVE_GUARD=lienar -- --compact) 2>&1 ); rc=$?
-    report "0 no" "$rc $(printf '%s' "$out" | grep -q 'invalid' && echo yes || echo no)" "guard-scope: ... and --compact, which reads no spec, still answers"
+    report "0 no" "$rc $(printf '%s' "$out" | grepq 'invalid' && echo yes || echo no)" "guard-scope: ... and --compact, which reads no spec, still answers"
 fi
 }
 
@@ -3839,9 +3843,9 @@ TAMPEREOF
 
     out=$( (sess "$W14s" PATH="$TJ:$PATH" SESSION_ACCOUNTS_DIR="$VS" -- account use b@) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [swap]: a write that lands a different credential exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'did not land' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'did not land' && echo yes || echo no)" \
         "case 14 [swap]: ... saying the swap was not observed"
-    report no "$(printf '%s' "$out" | grep -qE 'tok-b|tok-tampered' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq -E 'tok-b|tok-tampered' && echo yes || echo no)" \
         "case 14 [swap]: ... and rendering no token value while saying so"
     report "b@example.com" "$(jq -r '.oauthAccount.emailAddress' "$W14s/cfg/.claude.json")" \
         "case 14 [swap]: ... although the identity file names the incoming login (what makes it the wrong witness)"
@@ -3853,7 +3857,7 @@ TAMPEREOF
         > "$VS/c@example.com.json"
     out=$( (sess "$W14s" SESSION_ACCOUNTS_DIR="$VS" -- account use c@) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [swap]: a vault entry carrying no credential at all exits 1"
-    report yes "$(printf '%s' "$out" | grep -q '/login' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '/login' && echo yes || echo no)" \
         "case 14 [swap]: ... refused as unusable rather than announced as a switch"
     report yes "$(cmp -s "$TMP/creds.before.nokey" "$W14s/cfg/.credentials.json" && echo yes || echo no)" \
         "case 14 [swap]: ... with the live credentials byte-identical"
@@ -3872,7 +3876,7 @@ FAILEOF
     cp "$W14s/cfg/.credentials.json" "$TMP/creds.before"
     out=$( (sess "$W14s" PATH="$FJ:$PATH" SESSION_ACCOUNTS_DIR="$VS" -- account use a@) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [swap]: a credentials write that fails exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'failed to write credentials' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'failed to write credentials' && echo yes || echo no)" \
         "case 14 [swap]: ... naming the write as what failed"
     report yes "$(cmp -s "$TMP/creds.before" "$W14s/cfg/.credentials.json" && echo yes || echo no)" \
         "case 14 [swap]: ... leaving the live credentials byte-identical"
@@ -3891,11 +3895,11 @@ FAILEOF
         > "$VS/d@example.com.json"
     out=$( (sess "$W14s" SESSION_ACCOUNTS_DIR="$VS" -- account use d@) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [swap]: a vault entry whose accessToken is empty exits 1"
-    report yes "$(printf '%s' "$out" | grep -q 'd@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'd@example.com' && echo yes || echo no)" \
         "case 14 [swap]: ... naming the login whose entry is unusable"
-    report yes "$(printf '%s' "$out" | grep -q '/login' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq '/login' && echo yes || echo no)" \
         "case 14 [swap]: ... and pointing at /login, since a retry cannot help"
-    report no "$(printf '%s' "$out" | grep -q 'failed to write' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'failed to write' && echo yes || echo no)" \
         "case 14 [swap]: ... rather than blaming the write, which never ran"
     report yes "$(cmp -s "$TMP/creds.before.dead" "$W14s/cfg/.credentials.json" && echo yes || echo no)" \
         "case 14 [swap]: ... leaving the live credentials byte-identical"
@@ -3910,7 +3914,7 @@ FAILEOF
         > "$VS/e@example.com.json"
     out=$( (sess "$W14s" SESSION_ACCOUNTS_DIR="$VS" -- account use e@) 2>&1 ); rc=$?
     report 1 "$rc" "case 14 [swap]: a vault entry whose claudeAiOauth is null exits 1 the same way"
-    report yes "$(printf '%s' "$out" | grep -q 'e@example.com' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'e@example.com' && echo yes || echo no)" \
         "case 14 [swap]: ... naming that login too"
     report yes "$(cmp -s "$TMP/creds.before.dead" "$W14s/cfg/.credentials.json" && echo yes || echo no)" \
         "case 14 [swap]: ... and installing nothing"
@@ -4013,7 +4017,7 @@ LKEOF
         out=$( (sess "$WLH" SESSION_LOCK_WAIT=1 -- account use a@ >/dev/null) 2>&1 ); rc=$?
         t1=$(date +%s)
         report 1 "$rc" "case 14 [locks]: a swap exits 1 while ${lk##*/} stays held"
-        report yes "$(printf '%s' "$out" | grep -qF -- "$lk" && echo yes || echo no)" \
+        report yes "$(printf '%s' "$out" | grepq -F -- "$lk" && echo yes || echo no)" \
             "case 14 [locks]: ... naming the lock it could not take"
         report yes "$([ $(( t1 - t0 )) -le 12 ] && echo yes || echo no)" \
             "case 14 [locks]: ... after waiting the bound and not for ever"
@@ -4130,7 +4134,7 @@ else
         "case 14 [blank]: ... leaving the vault entry byte-identical"
     report 0 "$(ls -1 "$VBC/.history" 2>/dev/null | grep -c . || true)" \
         "case 14 [blank]: ... and rotating nothing into .history"
-    report yes "$(printf '%s' "$out" | grep -q 'accessToken' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'accessToken' && echo yes || echo no)" \
         "case 14 [blank]: ... saying on stderr why nothing was saved"
 
     blank "$WBC" ''
@@ -4176,7 +4180,7 @@ else
     report 1 "$rc" "case 14 [blank]: doctor exits 1 while the live credential is blank"
     report FAIL "$(printf '%s' "$out" | awk '$2 == "credentials" { print $1; exit }')" \
         "case 14 [blank]: ... failing the credentials line"
-    report yes "$(printf '%s' "$out" | grep -qF -- "$VFBC" && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq -F -- "$VFBC" && echo yes || echo no)" \
         "case 14 [blank]: ... naming the vault entry it is preserving"
 
     # The restore doctor and the push advise is `use` on the login that is
@@ -4194,7 +4198,7 @@ else
     out=$(dbc "$WBC2" "$WBC2/vault"); rc=$?
     report FAIL "$(printf '%s' "$out" | awk '$2 == "credentials" { print $1; exit }')" \
         "case 14 [blank]: doctor fails the credentials line with an empty vault too"
-    report yes "$(printf '%s' "$out" | grep -q 'no vaulted copy' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'no vaulted copy' && echo yes || echo no)" \
         "case 14 [blank]: ... and says there is no copy to restore from"
 
     # A vault entry that is itself blank was reachable before this refusal
@@ -4204,9 +4208,9 @@ else
     printf '{"login":"c@example.com","claudeAiOauth":{"accessToken":"","expiresAt":0}}\n' \
         > "$WBC2/vault/c@example.com.json"
     out=$(dbc "$WBC2" "$WBC2/vault")
-    report yes "$(printf '%s' "$out" | grep -q 'no vaulted copy' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'no vaulted copy' && echo yes || echo no)" \
         "case 14 [blank]: a vault entry whose own token is empty is not offered as the copy to restore"
-    report no "$(printf '%s' "$out" | grep -q 'last working copy' && echo yes || echo no)" \
+    report no "$(printf '%s' "$out" | grepq 'last working copy' && echo yes || echo no)" \
         "case 14 [blank]: ... and is not called a working copy"
 fi
 }
@@ -4250,7 +4254,7 @@ else
     vocred tok-old $(( VE + 8 * VH )) $(( VR - VD ))
     vorefuse "a credential from an earlier sign-in, whatever its access token's expiry,"
     report 0 "$(ls -1 "$VVO/.history" 2>/dev/null | grep -c . || true)" "case 14 [vault order]: ... rotating nothing into .history"
-    report yes "$(printf '%s' "$VOOUT" | grep -qi 'older' && echo yes || echo no)" "case 14 [vault order]: ... saying on stderr that the live credential is older"
+    report yes "$(printf '%s' "$VOOUT" | grepq -i 'older' && echo yes || echo no)" "case 14 [vault order]: ... saying on stderr that the live credential is older"
     report "refuse a@example.com - manual older-credential live=$(( VR - VD ))/$(( VE + 8 * VH ));vault=$VR/$VE" \
         "$(awk -F'\t' '$2 == "refuse" { print $2, $3, $4, $5, $6, $8; exit }' "$WVO/data/switch-log.tsv")" \
         "case 14 [vault order]: ... and writing the audit row that says why, with both sides' figures"
@@ -4360,11 +4364,11 @@ else
 
     out=$(xrun "$XN"); rc=$?
     report 0 "$rc" "case 14 [expiry]: the listing exits 0"
-    report yes "$(printf '%s\n' "$out" | grep 'b@example.com' | grep -q '1d23h' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grep 'b@example.com' | grepq '1d23h' && echo yes || echo no)" \
         "case 14 [expiry]: ... showing how long each sign-in has left"
-    report yes "$(printf '%s\n' "$out" | grep 'c@example.com' | grep -q 'ended' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grep 'c@example.com' | grepq 'ended' && echo yes || echo no)" \
         "case 14 [expiry]: ... an ended one as ended"
-    report yes "$(printf '%s\n' "$out" | grep 'd@example.com' | grep -q 'unknown' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grep 'd@example.com' | grepq 'unknown' && echo yes || echo no)" \
         "case 14 [expiry]: ... and one with no recorded end as unknown"
     report no "$([ -e "$XNOTE" ] && echo yes || echo no)" \
         "case 14 [expiry]: ... and pushes nothing without --notify"
@@ -4372,7 +4376,7 @@ else
     xrun "$XN" --notify >/dev/null; xwait 1
     report 1 "$(grep -c . "$XNOTE" 2>/dev/null || true)" \
         "case 14 [expiry]: --notify pushes once, for the one login inside two days"
-    report yes "$(grep 'b@example.com' "$XNOTE" | grep -q '/login' && echo yes || echo no)" \
+    report yes "$(grep 'b@example.com' "$XNOTE" | grepq '/login' && echo yes || echo no)" \
         "case 14 [expiry]: ... naming it and the /login that renews it"
     xrun $(( XN + 3600 )) --notify >/dev/null; sleep 1
     report 1 "$(grep -c . "$XNOTE")" "case 14 [expiry]: an hour later it does not repeat"
@@ -5296,7 +5300,7 @@ else
     out=$(dauto2 maybe); rc=$?
     report 4 "$rc" "decide: a switch mode that is neither on nor off refuses rather than guessing"
     report bad-mode "$(dkv reason "$out")" "decide: ... as a mode it cannot read"
-    report yes "$(printf '%s' "$out" | grep -q 'on or off' && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq 'on or off' && echo yes || echo no)" \
         "decide: ... saying which two values it takes, since this is the feature's kill switch"
 
     WD3=$(dworld); CD3=$(curlstub)
@@ -5304,7 +5308,7 @@ else
     dvent "$WD3" a@example.com tok-a; dvent "$WD3" b@example.com tok-b
     out=$(dauto "$WD3" "$CD3"); rc=$?
     report 4 "$rc" "decide: the macOS shape, with no .credentials.json to swap, refuses"
-    report yes "$(printf '%s' "$out" | grep -q Keychain && echo yes || echo no)" \
+    report yes "$(printf '%s' "$out" | grepq Keychain && echo yes || echo no)" \
         "decide: ... naming the Keychain as the reason"
     report absent "$([ -e "$WD3/data/switch-log.tsv" ] && echo present || echo absent)" \
         "decide: ... and writes nothing"
@@ -5334,9 +5338,9 @@ if have jq && have perl; then
     report 'dry-run climbed b@example.com' \
         "$(dkv ev "$out") $(dkv reason "$out") $(dkv to "$out")" \
         "decide: ... naming the login it would have moved to and why"
-    report yes "$(printf '%s\n' "$out" | grep -q '^cand=b@example.com/2/probe/10/10/10$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^cand=b@example.com/2/probe/10/10/10$' && echo yes || echo no)" \
         "decide: ... printing the ranked candidates it read"
-    report yes "$(printf '%s\n' "$out" | grep -q '^live=a@example.com/0/probe/100/10/10$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^live=a@example.com/0/probe/100/10/10$' && echo yes || echo no)" \
         "decide: ... beside the live login it compared them against"
     report tok-a "$(jq -r '.claudeAiOauth.accessToken' "$WD5/cfg/.credentials.json")" \
         "decide: ... and swapping nothing"
@@ -5361,9 +5365,9 @@ if have jq && have perl; then
     dbody "$CD5c" tok-max 10 100 0; dbody "$CD5c" tok-team 10 20 0
     DCLOCK=$DNOW
     out=$(dauto "$WD5c" "$CD5c" --dry-run --trigger cap); rc=$?
-    report yes "$(printf '%s\n' "$out" | grep -q '^live=me@example.com/0/probe/10/100/0$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^live=me@example.com/0/probe/10/100/0$' && echo yes || echo no)" \
         "decide [org clash]: the live login is the plan whose credential is installed"
-    report yes "$(printf '%s\n' "$out" | grep -q '^cand=me@example.com+example-org/2/probe/10/20/0$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^cand=me@example.com+example-org/2/probe/10/20/0$' && echo yes || echo no)" \
         "decide [org clash]: ... and the seat the identity names is a candidate"
     report 'dry-run climbed me@example.com+example-org' \
         "$(dkv ev "$out") $(dkv reason "$out") $(dkv to "$out")" \
@@ -5388,7 +5392,7 @@ if have jq && have perl; then
         "decide: next_eligible_at is the earliest reset that lifts any one rejected candidate above the live tier"
     report "$DE2" "$(ddet next_eligible "$DLOG6")" "decide: ... persisted on the hold row for a caller that got no output"
     report 0 "$(ddet tier "$DLOG6")" "decide: ... beside the tier the box is staying on"
-    report yes "$(awk -F'\t' 'NR==1{print $7}' "$DLOG6" | grep -q 'c@example.com=100/10/10\*' && echo yes || echo no)" \
+    report yes "$(awk -F'\t' 'NR==1{print $7}' "$DLOG6" | grepq 'c@example.com=100/10/10\*' && echo yes || echo no)" \
         "decide: ... and every candidate's figures, so the hold can be read back"
 
     # Only a probed candidate carries reset epochs at all: the frozen path
@@ -5477,7 +5481,7 @@ if have jq && have perl; then
     out=$(dauto "$WN1" "$CN1" --trigger cap)
     report 'switch b@example.com 2' "$(dkv ev "$out") $(dkv to "$out") $(dkv tier "$out")" \
         "decide: a candidate the endpoint answers with a weekly window and no 5-hour one has no 5-hour limit to be blocked on"
-    report yes "$(awk -F'\t' 'NR==1{print $7}' "$DLOGN1" | grep -q 'b@example.com=-/5/5\*' && echo yes || echo no)" \
+    report yes "$(awk -F'\t' 'NR==1{print $7}' "$DLOGN1" | grepq 'b@example.com=-/5/5\*' && echo yes || echo no)" \
         "decide: ... and the row still records that window as absent, not as a figure nobody read"
 
     # The same login once its token has lapsed: nothing is asked, but the last
@@ -5985,7 +5989,7 @@ DFAILEOF
     report 3 "$rc" "assume-spent: a dry run that finds a login exits 3, like any dry run"
     report 'dry-run b@example.com 2' "$(dkv ev "$out") $(dkv to "$out") $(dkv tier "$out")" \
         "assume-spent: ... names the login a cap would move the box to, on the tier it would land on"
-    report yes "$(printf '%s\n' "$out" | grep -q '^live=a@example.com/0/probe/96/10/10$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^live=a@example.com/0/probe/96/10/10$' && echo yes || echo no)" \
         "assume-spent: ... ranking the live login as on tier 0, with its real figures still shown"
     report absent "$([ -e "$DLOGA" ] && echo present || echo absent)" "assume-spent: ... writing no audit row"
     report yes "$(cmp -s "$TMP/decide-creds-assume" "$WA/cfg/.credentials.json" && echo yes || echo no)" \
@@ -6200,7 +6204,7 @@ if have jq && have perl; then
         "decide [exclude]: a dry run says it would leave the excluded login, naming where"
     report 'live=a@example.com' "$(printf '%s\n' "$out" | grep '^live=' | tail -n 1)" \
         "decide [exclude]: ... its last live= line being the login still live"
-    report yes "$(printf '%s\n' "$out" | grep -q '^live=a@example.com/2/probe/10/10/10$' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq '^live=a@example.com/2/probe/10/10/10$' && echo yes || echo no)" \
         "decide [exclude]: ... beside the table's own live= row, which keeps its form"
     report tok-a@example.com "$(xtok)" "decide [exclude]: ... and no swap"
     report absent "$([ -e "$XL" ] && echo present || echo absent)" "decide [exclude]: ... and no audit row"
@@ -6436,7 +6440,7 @@ if have jq && have perl; then
     out=$(dsoon "$WK" "$CK" a@example.com 4000000000 SESSION_PRE_SWITCH_COMPACT=maybe); rc=$?
     report "4 absent 0" "$rc $([ -e "$MK" ] && echo present || echo absent) $(dasked "$CK" tok-a tok-b)" \
         "switch-soon: a value that is neither on nor off is refused rather than guessed at"
-    report yes "$(printf '%s\n' "$out" | grep -q 'SESSION_PRE_SWITCH_COMPACT' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq 'SESSION_PRE_SWITCH_COMPACT' && echo yes || echo no)" \
         "switch-soon: ... saying which variable"
     out=$(dsoon "$WK" "$CK" a@example.com 4000000000 SESSION_AUTO_SWITCH=off)
     report absent "$([ -e "$MK" ] && echo present || echo absent)" "switch-soon: with the switcher off there is no marker"
@@ -7819,15 +7823,15 @@ else
     # entry stands. `doctor` is where that has to become visible.
     mdoc() { sess "$1" SESSION_ACCOUNTS_DIR="$1/vault" -- doctor 2>&1; }
     out=$(mdoc "$MW1")
-    report yes "$(printf '%s\n' "$out" | grep -q 'FAIL *vault .*holds the access token that is installed' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq 'FAIL *vault .*holds the access token that is installed' && echo yes || echo no)" \
         "mis-filed: doctor names an entry holding the installed access token under another login's name"
-    report yes "$(printf '%s\n' "$out" | grep -q 'a@example.com.json' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq 'a@example.com.json' && echo yes || echo no)" \
         "mis-filed: ... naming the entry, the remedy being per file"
-    report yes "$(printf '%s\n' "$out" | grep -q 'session account use' && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq 'session account use' && echo yes || echo no)" \
         "mis-filed: ... and the verb that makes the two files agree again"
     # MW2 switched to a@ with a@'s own credential, so a@'s entry now holds the
     # live token under the live name — which is what the autosave keeps it doing.
-    report no "$(mdoc "$MW2" | grep -q 'holds the access token that is installed' && echo yes || echo no)" \
+    report no "$(mdoc "$MW2" | grepq 'holds the access token that is installed' && echo yes || echo no)" \
         "mis-filed: ... and says nothing of the live login's own entry, which is meant to hold it"
 
     # A second vault entry for the live account in the live organisation, under
@@ -9064,14 +9068,14 @@ else
 
     out=$( (sess "$W31" PATH="$C31:$PATH" SESSION_ACCOUNTS_DIR="$V31" SESSION_PEER_CFGS="$PEERS31" -- account use p@ >/dev/null) 2>&1 ); rc=$?
     report 1 "$rc" "case 31: account use refuses a login of another config dir"
-    report yes "$(printf '%s\n' "$out" | grep -qF "$P31" && echo yes || echo no)" \
+    report yes "$(printf '%s\n' "$out" | grepq -F "$P31" && echo yes || echo no)" \
         "case 31: ... naming the config dir it is saved in"
     report yes "$(cmp -s "$TMP/own-creds-31" "$W31/cfg/.credentials.json" && (cd "$P31" && find . | LC_ALL=C sort; cat .credentials.json accounts/p@example.com.json) | cmp -s - "$TMP/other-before" && echo yes || echo no)" \
         "case 31: ... with both dirs' credentials untouched"
     # A substring that several of this dir's own logins share fails as
     # ambiguous, and that is the whole reason: nothing about the other dir.
     out=$( (sess "$W31" PATH="$C31:$PATH" SESSION_ACCOUNTS_DIR="$V31" SESSION_PEER_CFGS="$PEERS31" -- account use example >/dev/null) 2>&1 ); rc=$?
-    report "1 yes no" "$rc $(printf '%s\n' "$out" | grep -q 'matches 2 logins' && echo yes || echo no) $(printf '%s\n' "$out" | grep -qF "$P31" && echo yes || echo no)" \
+    report "1 yes no" "$rc $(printf '%s\n' "$out" | grepq 'matches 2 logins' && echo yes || echo no) $(printf '%s\n' "$out" | grepq -F "$P31" && echo yes || echo no)" \
         "case 31: an ambiguous name is refused as ambiguous, with no line about the other config dir"
 
     # A login saved in both dirs is asked about once, with this dir's token:
@@ -9172,7 +9176,7 @@ else
     bad32() {  # LABEL ARGS... (after `web`)
         local label=$1; shift
         out=$( (sess "$W32d" -- --focus-mark web "$@" >/dev/null) 2>&1 ); rc=$?
-        report "2 0 yes" "$rc $(grep -c . "$W32d/data/focus-log.tsv" || true) $(printf '%s' "$out" | grep -q 'usage: session --focus-mark web' && echo yes || echo no)" \
+        report "2 0 yes" "$rc $(grep -c . "$W32d/data/focus-log.tsv" || true) $(printf '%s' "$out" | grepq 'usage: session --focus-mark web' && echo yes || echo no)" \
             "case 32 [usage]: $label exits 2 with the usage line and writes nothing"
     }
     : > "$W32d/data/focus-log.tsv"

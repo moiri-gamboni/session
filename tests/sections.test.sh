@@ -179,7 +179,7 @@ sec_found() {
 sec_oneline() { report 1 1 "never run"; }
 EOF
 out=$(bash "$TMP/oneline.sh" 2>&1); rc=$?
-report "2 yes" "$rc $(printf '%s' "$out" | grep -q 'sec_oneline' && echo yes || echo no)" \
+report "2 yes" "$rc $(grep -q 'sec_oneline' <<<"$out" && echo yes || echo no)" \
     "sections: a sec_ function that is not opened on a line of its own is refused by name, not left out"
 mksuite "$TMP/none.sh" < /dev/null
 bash "$TMP/none.sh" > /dev/null 2>&1

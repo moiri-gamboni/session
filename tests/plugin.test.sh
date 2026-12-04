@@ -37,7 +37,7 @@ else
     report 0 "$rc" "case 30: claude plugin validate accepts the plugin"
     hooked=$(grep 'register.ts hooks: ' "$TMP/validate")
     for h in turn.start turn.complete turn.step 'session.start,' 'session.start{isInteractive=true}' 'command.run{command=rate-limit-options}' 'command.run{command=autocompact-off|autocompact-on}'; do
-        report yes "$(printf '%s' "$hooked" | grep -qF -- "$h" && echo yes || echo no)" \
+        report yes "$(grep -qF -- "$h" <<<"$hooked" && echo yes || echo no)" \
             "case 30: ... and reads the hooks module as hooking $h"
     done
     report yes "$(grep -qF 'spelled at $.command.register: autocompact-off, autocompact-on' "$TMP/validate" && echo yes || echo no)" \
