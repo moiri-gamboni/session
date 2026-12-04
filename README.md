@@ -53,7 +53,7 @@ Until the first turn has been logged, `session time --json` exits 1 with `sessio
 
 ### What the installer changes
 
-The installer refuses to run from a Claude Code plugin cache (`plugins/cache/`) or from a directory you do not own. `settings.json` keeps the path it is given, and a plugin-cache path is replaced on every `claude plugin update`, which would leave every hook pointing at a directory that no longer exists; a plugin cannot set `statusLine` either. That is why the code comes from a clone and the plugin carries only the skill and that hooks module.
+The installer refuses to run from a Claude Code plugin cache (`plugins/cache/`) or from a directory you do not own. `settings.json` keeps the path it is given, and a plugin-cache path is replaced on every `claude plugin update`, which would leave every hook pointing at a directory that no longer exists; a plugin cannot set `statusLine` either. That is why the code the hooks and the status line run comes from a clone. The plugin carries the skill and that hooks module, and, because the repository is the plugin, its own copy of the CLI, which `/autocompact-off` and `/autocompact-on` run: that copy changes with `claude plugin update`, the clone with `git pull`.
 
 ```
 install.sh [--bindir DIR] [--name NAME] [--force-link] [--dry-run] [--no-rewake]

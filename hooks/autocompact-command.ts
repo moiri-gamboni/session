@@ -6,20 +6,22 @@ import type { On } from 'claude-code'
 // Run from the prompt as `!session autocompact off`, the switch costs a turn:
 // Claude Code sends a `!` command's output to the model, which answers it. A
 // command a plugin registers and answers itself prints its text and stops, and
-// `isTextDisplayOnly` keeps that text out of later requests as well. Both
-// commands are `immediate`, so one typed while a turn is streaming switches at
-// once, ahead of a compaction that turn's next request could start.
+// `isTextDisplayOnly` is documented to keep that text out of later requests as
+// well. Both commands are `immediate`, so one typed while a turn is streaming
+// switches at once, ahead of a compaction that turn's next request could start.
 //
 // The work stays in the CLI (the marker, its row in the turn log, its
 // warnings), run from the plugin's own folder: the copy this module shipped
 // with, whether or not a `session` is on PATH. The built-in /autocompact sets
-// the window automatic compaction starts at, for every session that reads the
-// same settings, so these two take other names.
+// how full the context gets before automatic compaction, a setting and not a
+// switch for one session, so these two take other names.
 export const register = (on: On) => {
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     const started = await next(e)
-    // Caught: the engine skips a hook that throws, and under the test engine
-    // the other modules' session.start hooks then set nothing up.
+    // Caught: a registration the engine refuses (a name another plugin holds)
+    // must not make this hook throw. The engine skips a hook that throws, and
+    // under the test engine the other modules' session.start hooks then set
+    // nothing up. The refusal is logged instead.
     try {
       await $.command.register({
         name: 'autocompact-off',
