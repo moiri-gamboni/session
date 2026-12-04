@@ -416,7 +416,8 @@ log_srcs() {
     # log's millisecond stamps, a blank or non-numeric one) goes through awk's
     # printf %d, not print $1+0, which would render a non-integral one through
     # OFMT as 1.78779e+09.
-    IFS=$'\t' read -r first _ <"$live" || true
+    IFS= read -r first <"$live" || true
+    first=${first%%$'\t'*}
     case "$first" in
       ''|*[!0-9]*|????????????????*)
         first=$(awk -F'\t' 'NR==1{printf "%d\n", $1; exit}' "$live") ;;

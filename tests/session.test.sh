@@ -2873,6 +2873,14 @@ FAKETMUX3
         $(( DAY0 + 7200 )) "$UUID" $(( DAY0 + 7800 )) "$UUID" > "$WF3b/data/archive/turn-log.tsv"
     report 660 "$(sess "$WF3b" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
         "F3: a blank first line does not convince log_srcs that the live file covers the day"
+    # Likewise a first row whose first field is empty and whose second is
+    # digits: the empty field is the timestamp, not the digits behind it.
+    { printf '\t5\tx\n'
+      printf '%s\t%s\ts\tp1\t-\t-\n%s\t%s\te\tp1\t-\t-\n' \
+          $(( DAY0 + 3600 )) "$UUID" $(( DAY0 + 3660 )) "$UUID"
+    } > "$WF3b/data/turn-log.tsv"
+    report 660 "$(sess "$WF3b" SESSION_NOW=$NOON -- time --json | jq -r '.active_s')" \
+        "F3: ... nor does a first row with an empty timestamp and a numeric second field"
 fi
 }
 
