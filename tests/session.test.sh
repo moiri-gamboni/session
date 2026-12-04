@@ -9465,7 +9465,8 @@ if have jq; then
     W34c=$(world)
     mkdir -p "$W34c/data/sessions"; printf '400000 1000000 367000\n' > "$W34c/data/sessions/$UUID.ctx"
     sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
-    report "0 empty" "$rc $([ -s "$W34c/err" ] && echo 'not empty' || echo empty)" "case 34 [warn]: with no settings.json there is nothing to warn about"
+    report "0 present" "$rc $([ -e "$W34c/cfg/.session-compact-off/$UUID" ] && echo present || echo absent)" "case 34 [warn]: with no settings.json it still switches off and exits 0"
+    report yes "$(grep -q 'PreCompact' "$W34c/err" && grep -q -- '--compact-gate' "$W34c/err" && echo yes || echo no)" "case 34 [warn]: ... and says on stderr that no PreCompact --compact-gate entry is wired"
     printf '{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"bash /x/session --compact-gate || true","timeout":2}]}]}}\n' > "$W34c/cfg/settings.json"
     sess "$W34c" -- autocompact off >/dev/null 2>"$W34c/err"; rc=$?
     report "0 empty" "$rc $([ -s "$W34c/err" ] && echo 'not empty' || echo empty)" "case 34 [warn]: with the PreCompact --compact-gate entry wired, none"

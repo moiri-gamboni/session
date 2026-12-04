@@ -569,12 +569,16 @@ autocompact_main() {
       mkdir -p "$dir" && : > "$marker" || { echo "session autocompact: cannot write $marker" >&2; exit 1; }
       echo "automatic compaction is off for this session only (Claude Code's own at its threshold and when idle, the one ahead of a login switch, the one after a close): the conversation grows until the model's context window is full, and is compacted automatically there."
       echo "/compact and the rewind menu's summaries still work. \`session autocompact on\` turns it back on (or /autocompact-on at the prompt, with the plugin)."
-      # Without the PreCompact entry Claude Code's own compaction runs as usual.
-      if [ -r "$SESSION_CFG/settings.json" ]; then
+      # Without the PreCompact entry Claude Code's own compaction runs as usual,
+      # and a config dir with no settings.json has no entry: the plugin alone
+      # does not add it. A file that cannot be read or parsed says nothing.
+      local wired=1
+      if [ -e "$SESSION_CFG/settings.json" ]; then
         jq -e '[.hooks.PreCompact[]?.hooks[]? | select((.command? // "") | test("--compact-gate"))] | length > 0' \
           "$SESSION_CFG/settings.json" >/dev/null 2>&1
-        [ $? -eq 1 ] && echo "session autocompact: warning: $SESSION_CFG/settings.json has no PreCompact hook running --compact-gate, so Claude Code's own automatic compaction is not held (install.sh adds the entry)" >&2
+        wired=$?
       fi
+      [ "$wired" -eq 1 ] && echo "session autocompact: warning: $SESSION_CFG/settings.json has no PreCompact hook running --compact-gate, so Claude Code's own automatic compaction is not held (install.sh adds the entry)" >&2
       # The release at the full window needs the window the status line publishes.
       [ -r "$SESSION_SNAPDIR/$sid.ctx" ] \
         || echo "session autocompact: warning: $SESSION_SNAPDIR/$sid.ctx does not exist: without the status line's figures the hold cannot tell when the window is full, and holds at any size" >&2 ;;

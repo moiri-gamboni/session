@@ -398,10 +398,12 @@ Claude Code shows a blocked compaction nowhere, so both modes write `sessions/<s
 Use this when one conversation should keep its whole context until the model's window is full, whether or not anyone is attending it. The settings Claude Code reads for automatic compaction (`autoCompactEnabled`, `autoCompactWindow`) sit in files that every session of a config dir or project shares, so none of them can do it for one session.
 
 1. Type `/autocompact-off` at the session's prompt. It is the plugin's command: it runs `session autocompact off` for that session at once, during a turn too, prints what the CLI printed and starts no model turn. Without the plugin, or from a script, run `session autocompact off` inside the session; typed at the prompt as `!session autocompact off` it switches too, but Claude Code sends a `!` command's output to the model, which costs a turn. To act on another session of the same config dir, add `--sid <id>`; outside a session the id is required, and the command says so and exits 1 when it has none.
-2. If it warns that `settings.json` has no `PreCompact` hook running `--compact-gate`, run `install.sh` again: without that entry Claude Code's own compaction runs as usual. The switch is still recorded.
+2. If it warns that `settings.json` has no `PreCompact` hook running `--compact-gate` (a config dir with no `settings.json` has none either: the plugin alone does not add it), run `install.sh`: without that entry Claude Code's own compaction runs as usual. The switch is still recorded.
 3. If it warns that `sessions/<sid>.ctx` does not exist, the status line has not rendered for that session (or is not ours), and the hold cannot tell when the window is full: it holds at any size until the session has rendered once.
 4. Check with `session autocompact`, which says whether the session is on or off, or with the status line, which leads with `⏸ compaction off`.
 5. To undo it, type `/autocompact-on` or run `session autocompact on`.
+
+The switch belongs to the conversation's id. `/clear` starts a conversation with a new id, so automatic compaction is on again after it, and the status line stops showing `⏸ compaction off`: switch it off again there if you want it.
 
 What stops, for that session alone:
 
