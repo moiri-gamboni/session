@@ -176,6 +176,10 @@ _d=${_src%/*}; case "$_src" in */*) [ -n "$_d" ] || _d=/ ;; *) _d=. ;; esac
 _pwd=$PWD
 cd -P "$_d" && SESSION_HOME=$PWD || { echo "session: cannot enter $_d" >&2; exit 1; }
 [ -d "$_pwd" ] && { cd "$_pwd" || true; }
+# The lib narrows the umask to 077, and `resume` can start the tmux server
+# (ensure_main_session), which would keep that for every session it runs. Read
+# only for `resume`: the fork would be paid by every hook.
+[ "${1:-}" = resume ] && _caller_umask=$(umask)
 . "$SESSION_HOME/lib/common.sh" || { echo "session: cannot read $SESSION_HOME/lib/common.sh" >&2; exit 1; }
 
 # The headless run that compacts a closed session (lib/closecompact.sh) is a
@@ -916,7 +920,9 @@ ensure_main_session() {
   [ -n "$SESSION_TMUX_MAIN_GUARD" ] && [ -x "$SESSION_TMUX_MAIN_GUARD" ] \
     && "$SESSION_TMUX_MAIN_GUARD" >/dev/null 2>&1
   tmux has-session -t '=main' 2>/dev/null && return 0
-  tmux new-session -d -s main -n shell
+  # The server, and every pane and session in it, keeps the umask it starts
+  # under: the caller's, not the 077 that keeps this tool's own files private.
+  ( umask "$_caller_umask"; tmux new-session -d -s main -n shell )
   tmux set-option -w -t '=main:shell' automatic-rename off
   tmux select-pane -t '=main:shell' -T shell
 }

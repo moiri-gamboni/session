@@ -1766,6 +1766,51 @@ FAKETMUX
 fi
 }
 
+sec_tmux_server_umask() {
+echo "--- resume starts the tmux server under the caller's umask ---"
+
+if ! have jq; then
+    skip "tmux server umask" "no jq"
+else
+    # The server keeps the umask it is started under and every pane and session
+    # in it inherits that, while the lib narrows the CLI's own to 077. The stub
+    # is the only tmux this run may reach: the default socket holds this
+    # machine's live sessions, and TMUX_TMPDIR points a stray real tmux at a
+    # directory that does not exist. It logs the umask each call runs under; the
+    # server exists once new-session ran, as a real one does. The queue is
+    # removed then, so that the rewrite at the end of resume (one row's folder is
+    # gone, so that row stays queued) creates the file afresh, under whatever
+    # umask the CLI is running with by then.
+    WU=$(world)
+    FTU=$(mktemp -d "$TMP/ftu.XXXXXX")
+    cat > "$FTU/tmux" <<FAKETMUXU
+#!/bin/sh
+printf '%s %s\n' "\$1" "\$(umask)" >> "$FTU/calls"
+case "\${1:-}" in
+  has-session) [ -e "$FTU/server" ]; exit ;;
+  new-session) : > "$FTU/server"; rm -f "$WU/data/resume-queue.tsv" ;;
+esac
+exit 0
+FAKETMUXU
+    chmod +x "$FTU/tmux"
+    DU=$(mktemp -d "$TMP/du.XXXXXX")
+    report "$FTU/tmux" "$(PATH="$FTU:$PATH" command -v tmux)" "tmux umask: the stub is the tmux the run reaches"
+    for um in 022 002; do
+        rm -f "$FTU/server" "$FTU/calls"
+        printf '%s\t%s\tone\n%s\t%s\tgone\n' \
+            "$UUID2" "$DU" 22222222-2222-2222-2222-222222222222 "$TMP/no-such-dir" > "$WU/data/resume-queue.tsv"
+        ( umask "$um"; sess "$WU" PATH="$FTU:$PATH" TMUX_TMPDIR="$FTU/no-such-dir/sock" -- resume ) > /dev/null 2>&1; rc=$?
+        report 0 "$rc" "tmux umask [$um]: resume reopens the row that can be"
+        report "0$um" "$(sed -n 's/^new-session //p' "$FTU/calls")" \
+            "tmux umask [$um]: the server is started under the caller's umask"
+        report 0077 "$(sed -n 's/^set-option //p' "$FTU/calls")" \
+            "tmux umask [$um]: ... and the CLI's own umask is 077 again right after"
+        report "------" "$(ls -l "$WU/data/resume-queue.tsv" | cut -c5-10)" \
+            "tmux umask [$um]: ... so the queue it writes stays closed to group and others"
+    done
+fi
+}
+
 sec_case16() {
 echo "--- case 16: --focus-mark ---"
 

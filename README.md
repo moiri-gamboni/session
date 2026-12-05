@@ -598,7 +598,7 @@ Both **refuse with a message naming tmux** when tmux is absent. `session peers` 
 
 `SESSION_TMUX_MAIN_GUARD`, when set to an executable, runs before `resume` opens windows: a host's own pre-resume check. Running `session resume` automatically at boot needs a service unit, which is the host's business and not this installer's.
 
-A boot unit that runs `session resume` must start it in a scope of its own: at boot `resume` is what starts the tmux server, and systemd kills a oneshot unit's leftover processes when it exits, taking every reopened window with it. Use `systemd-run --user --scope … session resume`, which needs the user manager running at boot (lingering) and, from a system unit, `XDG_RUNTIME_DIR=/run/user/<uid>` set.
+A boot unit that runs `session resume` must start it in a scope of its own: at boot `resume` is what starts the tmux server, and systemd kills a oneshot unit's leftover processes when it exits, taking every reopened window with it. Use `systemd-run --user --scope … session resume`, which needs the user manager running at boot (lingering) and, from a system unit, `XDG_RUNTIME_DIR=/run/user/<uid>` set. The tmux server `resume` starts keeps the umask `resume` was run under, not the 077 the CLI uses for its own files, so the sessions reopened in it create files with that umask.
 
 ## Auto-resume: `--rewake-waiter`
 
