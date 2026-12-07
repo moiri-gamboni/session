@@ -3512,12 +3512,11 @@ mtime=$(mtime_of "$cache" || echo "$now")
 age=$(( now - mtime ))
 
 if [ -s "$cache" ]; then
-  IFS=$'\t' read -r five fivereset week weekreset ctx model < <(
+  IFS=$'\t' read -r five fivereset week weekreset model < <(
     jq -r '[ (.rate_limits.five_hour.used_percentage // -1),
              (.rate_limits.five_hour.resets_at // 0),
              (.rate_limits.seven_day.used_percentage // -1),
              (.rate_limits.seven_day.resets_at // 0),
-             (.context_window.used_percentage // -1),
              (.model.display_name // .model.id // "?") ] | @tsv' "$cache"
   )
 else
@@ -3526,8 +3525,37 @@ else
   # none for a login whose requests fail, so its every turn dies. Its decision
   # and its authentication waiter need no figure; the windows are unknown, and
   # a cap death then has no reset to sleep to.
-  five=-1; fivereset=0; week=-1; weekreset=0; ctx=-1; model="?"
+  five=-1; fivereset=0; week=-1; weekreset=0; model="?"
 fi
+
+# A session's context fill: the tokens its last request carried over its model's
+# window, both from sessions/<sid>.ctx, which the status line rewrites on every
+# render of that session. Never from the login's cache, for two reasons. That
+# cache holds the context of whichever session on the login last moved the
+# rate-limit figures, not the one asking. And the payload's used_percentage is
+# Claude Code's own figure, which from 2.1.336 is a share of the auto-compact
+# window (400,000 on a 1M model) capped at 100, so a session whose automatic
+# compaction is switched off reads 100% from 400,000 tokens on. Sets ctx (whole
+# per cent, -1 when unknown), ctx_tok and ctx_win.
+context_fill() {  # SID
+  local tok="" win="" rest
+  ctx=-1; ctx_tok=""; ctx_win=""
+  [ -n "$1" ] && [ -r "$SESSION_SNAPDIR/$1.ctx" ] || return 0
+  read -r tok win rest < "$SESSION_SNAPDIR/$1.ctx" || true
+  case "$tok" in ''|*[!0-9]*) return 0 ;; esac
+  case "$win" in ''|*[!0-9]*|0) return 0 ;; esac
+  ctx=$(( (tok * 100 + win / 2) / win )); ctx_tok=$tok; ctx_win=$win
+}
+# A token count as the status line writes it: 679k, 1M, 1.5M.
+ktok() {
+  local d
+  if [ "$1" -ge 1000000 ]; then
+    d=$(( $1 / 100000 ))
+    if [ $(( d % 10 )) -eq 0 ]; then printf '%dM' $(( d / 10 )); else printf '%d.%dM' $(( d / 10 )) $(( d % 10 )); fi
+  else
+    printf '%dk' $(( $1 / 1000 ))
+  fi
+}
 
 num() { local v=${1%.*}; { [ -z "$v" ] || [ "$v" = "-1" ]; } && { echo 0; return; }; echo "$v"; }
 bar() { local p; p=$(num "$1"); local f=$(( p/10 )); (( f<0 )) && f=0; (( f>10 )) && f=10
@@ -4286,8 +4314,10 @@ if [ "$mode" = guard ]; then
 fi
 
 if [ "$mode" = json ]; then
+  context_fill "$(resolve_sid || true)"
   jq --argjson f5 "$F_CAP" --argjson fw "$W_CAP" --arg fd "$F_DIS" --arg wd "$W_DIS" --arg acct "$acct" \
-     '{account: $acct, rate_limits, context_pct: .context_window.used_percentage, model: .model.display_name,
+     --argjson ctx "$( [ "$ctx" -ge 0 ] && echo "$ctx" || echo null )" \
+     '{account: $acct, rate_limits, context_pct: $ctx, model: .model.display_name,
        five_hour_guard: {disabled: ($fd=="1"), cap: $f5}, weekly_guard: {disabled: ($wd=="1"), cap: $fw}}' "$cache"
   exit 0
 fi
@@ -4304,7 +4334,12 @@ printf "  account  %s\n" "$acct"
 # already exceeds the field, so the pad only ever lands on ASCII countdowns
 printf "  5-hour   %s  %-5s %-24s (%s)\n" "$(barq "$five" "$f_stale")" "$(pctq "$five" "$f_stale")" "$(cd5)" "$F_LBL"
 printf "  weekly   %s  %-5s %-24s (%s)\n" "$(barq "$week" "$w_stale")" "$(pctq "$week" "$w_stale")" "$(cdw)" "$W_LBL"
-printf "  context  %s  %-5s %s\n"         "$(bar "$ctx")"  "$(pct "$ctx")" "(this session)"
+context_fill "${sid:-}"
+if [ -z "${sid:-}" ]; then ctx_note="(not run inside a session)"
+elif [ "$ctx" -lt 0 ]; then ctx_note="(no status line render for this session yet)"
+else ctx_note="$(ktok "$ctx_tok") of $(ktok "$ctx_win") tokens (this session)"
+fi
+printf "  context  %s  %-5s %s\n"         "$(bar "$ctx")"  "$(pct "$ctx")" "$ctx_note"
 if [ -n "${sid:-}" ] && sest=$(est_sessions); then
   IFS=$'\t' read -r st5 stw so5 sow < <(awk -F'\t' -v s="$sid" \
     '{t5+=$2; tw+=$3; if ($1==s) {o5=$2; ow=$3}} END{printf "%.4f\t%.4f\t%.4f\t%.4f\n", t5, tw, o5, ow}' <<<"$sest")

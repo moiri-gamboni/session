@@ -15,13 +15,13 @@ $ session
   account  you@example.com
   5-hour   █░░░░░░░░░  13%   resets to 0% in 1h33m    (pace cap 69%)
   weekly   █████░░░░░  54%   resets to 0% in 5d17h    (pace cap 18%)
-  context  ███░░░░░░░  31%   (this session)
+  context  ███░░░░░░░  31%   310k of 1M tokens (this session)
   share    ≈3.1% of 5h · ≈1.0% of wk   ($13.30 this 5h window; `session usage --all`)
 ──────────────────────────────────────────────────
   Fable 5 · cache 2s old
 ```
 
-**5-hour** and **weekly** are the plan's caps, shared by every session, subagent and model on the login, so a fan-out that burns them blocks everything; **pace cap** is the used % `--guard` allows at this point in the window. **account** is the subscription login, shown only when this session's config dir is not the machine's primary one; every limit and share figure belongs to that login alone. **context** is this session's context-window fill, **share** its estimated slice of each cap.
+**5-hour** and **weekly** are the plan's caps, shared by every session, subagent and model on the login, so a fan-out that burns them blocks everything; **pace cap** is the used % `--guard` allows at this point in the window. **account** is the subscription login, shown only when this session's config dir is not the machine's primary one; every limit and share figure belongs to that login alone. **context** is the tokens this session's last request carried over its model's whole window (`n/a` outside a session or before its first status line render); Claude Code compacts well before the window is full (near 367k of a 1M window) unless `session autocompact off` was run. **share** is its estimated slice of each cap.
 
 | Command | Use |
 |---|---|

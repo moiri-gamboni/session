@@ -1138,7 +1138,6 @@ else
     report "me@example.com" "$(printf '%s' "$out" | jq -r '.account')" "case 10: --json names the login"
     report 99 "$(printf '%s' "$out" | jq -r '.rate_limits.five_hour.used_percentage')" \
         "case 10: --json carries the cache's rate_limits"
-    report 42 "$(printf '%s' "$out" | jq -r '.context_pct')" "case 10: --json carries the context fill"
 
     W10b=$(world); mklogin "$W10b" me@example.com
     out=$( (sess "$W10b" >/dev/null) 2>&1 ); rc=$?
@@ -9723,6 +9722,66 @@ if have perl && [ -d /proc/self ]; then
         "case 34 [sid]: outside any session, it says so, exits 1 and writes nothing"
 else
     skip "case 34 [sid]: outside any session" "no perl or /proc"
+fi
+}
+
+sec_case35() {
+echo "--- case 35: the context fill is this session's tokens over its model's window ---"
+
+if ! have jq; then
+    skip "case 35: context fill" "no jq"
+else
+    # The login's cache holds whatever session last moved the login's windows,
+    # and its used_percentage is Claude Code's, which from 2.1.336 is a share of
+    # the auto-compact window (400,000 on a 1M model) capped at 100: here it says
+    # 100, as it did for a session carrying 679,264 tokens of a 1,000,000 window
+    # with automatic compaction switched off.
+    W35=$(world)
+    mklogin "$W35" me@example.com
+    NOW35=$(date +%s)
+    mkcache "$W35" me@example.com 10 10 $(( NOW35 + 600 )) $(( NOW35 + 6000 ))
+    jq -c '.context_window.used_percentage = 100' "$W35/data/last-status.me@example.com.json" > "$W35/c.tmp" \
+        && mv "$W35/c.tmp" "$W35/data/last-status.me@example.com.json"
+    # The context line less its label and bar.
+    ctx35() { sess "$W35" "$@" | awk '/^  context / {$1 = ""; $2 = ""; sub(/^ +/, ""); print}'; }
+
+    printf '679264 1000000 367000\n' > "$W35/data/sessions/$UUID.ctx"
+    printf '221106 1000000 367000\n' > "$W35/data/sessions/$UUID2.ctx"
+    report "68% 679k of 1M tokens (this session)" "$(ctx35 --)" \
+        "case 35: the overview reads this session's tokens over its window, not the login's cache"
+    report 68 "$(sess "$W35" -- --json | jq -r '.context_pct')" "case 35: ... and so does --json"
+    report "22% 221k of 1M tokens (this session)" "$(ctx35 CLAUDE_CODE_SESSION_ID="$UUID2" --)" \
+        "case 35: another session reads its own figure"
+
+    printf '150000 200000 167000\n' > "$W35/data/sessions/$UUID.ctx"
+    report "75% 150k of 200k tokens (this session)" "$(ctx35 --)" \
+        "case 35: a 200,000 window is the denominator on a model that has one"
+
+    # No figure of its own yet (no render), or one with no window: unknown, never
+    # the cache's figure.
+    rm -f "$W35/data/sessions/$UUID.ctx"
+    report "n/a (no status line render for this session yet)" "$(ctx35 --)" \
+        "case 35: with no figure of its own, the overview says it does not know"
+    report null "$(sess "$W35" -- --json | jq -r '.context_pct')" "case 35: ... and --json says null"
+    printf '57785 0 -\n' > "$W35/data/sessions/$UUID.ctx"
+    report "n/a (no status line render for this session yet)" "$(ctx35 --)" \
+        "case 35: ... and so with no window in its figure"
+
+    # Outside any session there is no "this session" to report: no id in the
+    # environment, and no Claude Code among the ancestors of a detached process.
+    if have perl && [ -d /proc/self ]; then
+        rm -f "$W35/out" "$W35/rc"
+        perl -e 'use POSIX; defined(my $p = fork) or exit 1; exit if $p; POSIX::setsid(); exec @ARGV' \
+            env -i PATH="$PATH" HOME="$FH" TZ=UTC CLAUDE_CONFIG_DIR="$W35/cfg" SESSION_DATA_DIR="$W35/data" \
+            SESSION_ACCOUNTS_DIR="$W35/cfg/accounts" \
+            bash -c 'bash "$0" >"$1/out" 2>&1 </dev/null; echo $? > "$1/rc"' "$BIN" "$W35"
+        i=0; while [ ! -s "$W35/rc" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$(( i + 1 )); done
+        report "0 n/a (not run inside a session)" \
+            "$(cat "$W35/rc") $(awk '/^  context / {$1 = ""; $2 = ""; sub(/^ +/, ""); print}' "$W35/out")" \
+            "case 35: outside any session, the overview says there is no session to read"
+    else
+        skip "case 35: outside any session" "no perl or /proc"
+    fi
 fi
 }
 

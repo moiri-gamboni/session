@@ -10,7 +10,7 @@ $ session
   account  you@example.com
   5-hour   █░░░░░░░░░  13%   resets to 0% in 1h33m    (pace cap 69%)
   weekly   █████░░░░░  54%   resets to 0% in 5d17h    (pace cap 18%)
-  context  ███░░░░░░░  31%   (this session)
+  context  ███░░░░░░░  31%   310k of 1M tokens (this session)
   share    ≈3.1% of 5h · ≈1.0% of wk   ($13.30 this 5h window; `session usage --all`)
 ──────────────────────────────────────────────────
   Fable 5 · cache 2s old
@@ -114,7 +114,7 @@ Then `uninstall.sh --bindir "$BINDIR"`, which should leave the scratch `settings
 
 | Command | What it answers |
 |---|---|
-| `session` | the overview above: id, title, the 5-hour and weekly used % with reset countdowns, context fill, this session's share |
+| `session` | the overview above: id, title, the 5-hour and weekly used % with reset countdowns, context fill (the tokens this session's last request carried over its model's whole window, from `sessions/<sid>.ctx`; `--json` gives it as `context_pct`, `null` outside a session), this session's share |
 | `session whoami [--id\|--name\|--json]` | this session's id and title, correct across concurrent tmux panes |
 | `session name <id-prefix>` · `session id <title-substring>` | another session's title from its id, or its id from its title |
 | `session peers [--json]` | live sessions with the address `ListAgents` shows and `SendMessage` takes, and the git branch each one's working directory has checked out: which session owns a branch |
@@ -232,7 +232,7 @@ Mode 700, files 600, and a `.gitignore` containing `*` (written by both the inst
 | `profile-body.json` | the raw profile-endpoint response of the last save that got a 200 with no account email in it; removed as soon as one reads |
 | `probe-body.<login>.json` | the raw usage-endpoint response of the last probe of that login from which no rate-limit window could be read; removed as soon as one can |
 | `sessions/<sid>.json` | `{"session_name": …}` — the session's title |
-| `sessions/<sid>.ctx` | one line, `TOKENS WINDOW CEILING`: what the last request carried, the model's context window, and the size at which Claude Code starts an automatic compaction (`-` when it never does or the settings cannot be read). Rewritten on every status line render; read by [the compaction hold](#the-compaction-hold) |
+| `sessions/<sid>.ctx` | one line, `TOKENS WINDOW CEILING`: what the last request carried, the model's context window, and the size at which Claude Code starts an automatic compaction (`-` when it never does or the settings cannot be read). Rewritten on every status line render; read by [the compaction hold](#the-compaction-hold) and by the overview's context line |
 | `sessions/<sid>.hold` | empty; present while [the compaction hold](#the-compaction-hold) stands, removed by the next `PostCompact` or prompt |
 | `<config dir>/.session-compact-off/<sid>` | empty; one per session whose automatic compaction is [switched off](#switching-automatic-compaction-off-for-one-session). It sits in the config dir, not here, because the plugin's hooks module reads only the config dir. Nothing sweeps it: it outlives the process and the reboot, and only `session autocompact on` removes it |
 | `sessions/<sid>.cost` | dedup state for the sample log: content is the last logged cost, mtime the last sample time |
