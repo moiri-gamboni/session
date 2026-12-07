@@ -155,12 +155,12 @@ if [ "$_fresh" = 1 ] && { [ "$_new_fr" -gt "$_now" ] || [ "$_new_wr" -gt "$_now"
   # anything, all of it durable on disk once written, so it is dropped here
   # rather than stored against a use nobody has. So is the context window: this
   # cache is the login's, written by whichever of its sessions last saw the
-  # windows move, and a session's context is read from its own .ctx below.
+  # windows move; a session's own is published below as sessions/<sid>.ctx.
   # Written through a temp file in the same directory, so a reader never sees a
-  # half-written cache — and named
-  # per process, because every render of one login writes this same cache and
-  # renders overlap (several sessions on one login answering within a second,
-  # each re-rendering every ~10s). Under a shared name the second `>` truncates
+  # half-written cache — and named per process, because every render of one
+  # login writes this same cache and renders overlap (several sessions on one
+  # login answering within a second, each re-rendering every ~10s). Under a
+  # shared name the second `>` truncates
   # the first writer's temp, the shorter write lands over the longer one, and
   # the longer one's tail survives past the shorter's end: a complete JSON line
   # followed by a stray `"}`, which is what left a non-live login's cache
@@ -271,10 +271,11 @@ if [ -n "$_sid" ] && [ "$_sid" != "-" ] && _costf=$(LC_ALL=C printf '%.4f' "$_co
     if [ -e "$_pf" ] && [ "$(cat "$_pf")" = "$_sid" ]; then touch "$_pf"
     else printf '%s' "$_sid" > "$_pf"; fi
   fi
-  # What the compaction hold reads on every tool batch, so it is written on every
-  # render: the context the last request carried, the model's window, and the
-  # size at which Claude Code starts compacting (`-` when unknown). Through a
-  # temp file, so a reader never sees it half-written.
+  # What the compaction hold reads on every tool batch, and `session` reads for
+  # the context fill, so it is written on every render: the context the last
+  # request carried, the model's window, and the size at which Claude Code
+  # starts compacting (`-` when unknown). Through a temp file, so a reader never
+  # sees it half-written.
   . "$SESSION_HOME/lib/compact.sh"
   _ceil=$(compact_ceiling "$_model" "$_win" "$_proj")
   printf '%s %s %s\n' $(( _cin + _ccr + _crd + _cout )) "$_win" "${_ceil:--}" > "$_snapdir/.$_sid.ctx.$$" \
