@@ -153,8 +153,11 @@ if [ "$_fresh" = 1 ] && { [ "$_new_fr" -gt "$_now" ] || [ "$_new_wr" -gt "$_now"
   # the Claude Code version `session doctor` reports. The payload also carries
   # cwd, transcript_path, workspace.repo and the prompt id — none of it read by
   # anything, all of it durable on disk once written, so it is dropped here
-  # rather than stored against a use nobody has. Written through a temp file in
-  # the same directory, so a reader never sees a half-written cache — and named
+  # rather than stored against a use nobody has. So is the context window: this
+  # cache is the login's, written by whichever of its sessions last saw the
+  # windows move, and a session's context is read from its own .ctx below.
+  # Written through a temp file in the same directory, so a reader never sees a
+  # half-written cache — and named
   # per process, because every render of one login writes this same cache and
   # renders overlap (several sessions on one login answering within a second,
   # each re-rendering every ~10s). Under a shared name the second `>` truncates
@@ -163,7 +166,7 @@ if [ "$_fresh" = 1 ] && { [ "$_new_fr" -gt "$_now" ] || [ "$_new_wr" -gt "$_now"
   # followed by a stray `"}`, which is what left a non-live login's cache
   # unparseable for a day (2026-09-14; only a render on that login rewrites it).
   # The lib's prune carries the same rule for the same reason.
-  jq -c '{rate_limits, context_window, model, version}' <<<"$input" > "$_cache.tmp.$$" \
+  jq -c '{rate_limits, model, version}' <<<"$input" > "$_cache.tmp.$$" \
     && mv -f "$_cache.tmp.$$" "$_cache"
 elif [ "$_owner" = "$_acct" ] && [ -s "$_cache" ] \
      && [ "$_f5" = "$_old_f5" ] && [ "$_w7" = "$_old_w7" ] \

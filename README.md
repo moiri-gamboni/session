@@ -315,7 +315,7 @@ The rows are never pruned: one per qualifying close is too little to bound, and 
 
 Only what a reader needs is written; the rest of each source is dropped.
 
-**The cache** is `jq -c '{rate_limits, context_window, model, version}'` of the statusline payload. The payload's `cwd`, `transcript_path`, `workspace`, `session_id`, `cost` and the rest are not stored, since nothing reads them.
+**The cache** is `jq -c '{rate_limits, model, version}'` of the statusline payload. The payload's `cwd`, `transcript_path`, `workspace`, `session_id`, `cost`, `context_window` and the rest are not stored, since nothing reads them; a session's context is in its own `sessions/<sid>.ctx`.
 
 **The snapshot** is `jq -c '{session_name}'`, all that `session name` and the peer lookup read.
 

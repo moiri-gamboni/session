@@ -194,24 +194,23 @@ report yes "$(yesno has "$line20a" "$MARK│5h ")" \
 # the live login, so this one writes the cache.
 line20b=$(render "$P20b" SESSION_DATA_DIR="$D20")
 report present "$(exists "$CACHE20")" "case 20: a changed rate-limit tuple writes the cache"
-report "context_window,model,rate_limits,version" "$(jq -r 'keys|join(",")' "$CACHE20")" \
-    "case 20: the cache carries exactly the four allowlisted keys"
-report "absent,absent,absent,absent,absent" \
-    "$(jq -r '[.cwd, .transcript_path, .workspace, .session_id, .cost] | map(if . == null then "absent" else "PRESENT" end) | join(",")' "$CACHE20")" \
-    "case 20: cwd, transcript_path, workspace, session_id and cost do not reach the disk"
+report "model,rate_limits,version" "$(jq -r 'keys|join(",")' "$CACHE20")" \
+    "case 20: the cache carries exactly the three allowlisted keys"
+report "absent,absent,absent,absent,absent,absent" \
+    "$(jq -r '[.cwd, .transcript_path, .workspace, .session_id, .cost, .context_window] | map(if . == null then "absent" else "PRESENT" end) | join(",")' "$CACHE20")" \
+    "case 20: cwd, transcript_path, workspace, session_id, cost and the context window do not reach the disk (a session's context is its own sessions/<sid>.ctx)"
 
 # Readback with the jq programs the CLI's overview and --json use, so what is
 # asserted is that the cache is still a usable input, not merely that it is small.
-report "47${TAB}${FR}${TAB}63${TAB}${WR}${TAB}6${TAB}Fable 5" \
+report "47${TAB}${FR}${TAB}63${TAB}${WR}${TAB}Fable 5" \
     "$(jq -r '[ (.rate_limits.five_hour.used_percentage // -1),
                 (.rate_limits.five_hour.resets_at // 0),
                 (.rate_limits.seven_day.used_percentage // -1),
                 (.rate_limits.seven_day.resets_at // 0),
-                (.context_window.used_percentage // -1),
                 (.model.display_name // .model.id // "?") ] | @tsv' "$CACHE20")" \
-    "case 20: the overview's six fields read back off the cache"
-report '{"rate_limits":{"five_hour":{"used_percentage":47,"resets_at":'"$FR"'},"seven_day":{"used_percentage":63,"resets_at":'"$WR"'}},"context_pct":6,"model":"Fable 5"}' \
-    "$(jq -c '{rate_limits, context_pct: .context_window.used_percentage, model: .model.display_name}' "$CACHE20")" \
+    "case 20: the overview's five fields read back off the cache"
+report '{"rate_limits":{"five_hour":{"used_percentage":47,"resets_at":'"$FR"'},"seven_day":{"used_percentage":63,"resets_at":'"$WR"'}},"model":"Fable 5"}' \
+    "$(jq -c '{rate_limits, model: .model.display_name}' "$CACHE20")" \
     "case 20: the --json projection reads back off the cache"
 report "2.1.251" "$(jq -r '.version' "$CACHE20")" "case 20: the version survives (session doctor prints it)"
 
@@ -287,13 +286,13 @@ report yes "$(yesno test "$(wc -c < "$PFAST")" -gt "$(wc -c < "$PSLOW")")" \
     "race: (control) the payload that lands first is the longer one"
 
 DR1="$TMP/datarace1"
-race_run '{rate_limits, context_window, model, version}' "$DR1"
+race_run '{rate_limits, model, version}' "$DR1"
 report 2 "$(wc -l < "$SHIM/.hits" | tr -d ' ')" "race: (control) the shim intercepted both cache writes"
 CACHER="$DR1/last-status.$ACCT.json"
 report yes "$(yesno isjson "$CACHER")" "race: the cache is still one JSON value"
 report yes "$(yesno one_of "$(cat "$CACHER")" \
-              "$(jq -c '{rate_limits, context_window, model, version}' "$PFAST")" \
-              "$(jq -c '{rate_limits, context_window, model, version}' "$PSLOW")")" \
+              "$(jq -c '{rate_limits, model, version}' "$PFAST")" \
+              "$(jq -c '{rate_limits, model, version}' "$PSLOW")")" \
     "race: ... and byte-identical to one of the two renders' caches, never a splice of both"
 report absent "$(if ls "$DR1"/last-status.*.tmp* >/dev/null 2>&1; then echo present; else echo absent; fi)" \
     "race: neither render leaves a temp file beside the cache"
