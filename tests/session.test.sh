@@ -9731,11 +9731,9 @@ echo "--- case 35: the context fill is this session's tokens over its model's wi
 if ! have jq; then
     skip "case 35: context fill" "no jq"
 else
-    # The login's cache holds whatever session last moved the login's windows,
-    # and its used_percentage is Claude Code's, which from 2.1.336 is a share of
-    # the auto-compact window (400,000 on a 1M model) capped at 100: here it says
-    # 100, as it did for a session carrying 679,264 tokens of a 1,000,000 window
-    # with automatic compaction switched off.
+    # A login cache written before the status line stopped storing the context
+    # window says 100 here (context_fill says why such a figure is wrong); the
+    # overview must not read it.
     W35=$(world)
     mklogin "$W35" me@example.com
     NOW35=$(date +%s)
@@ -9760,12 +9758,18 @@ else
     # No figure of its own yet (no render), or one with no window: unknown, never
     # the cache's figure.
     rm -f "$W35/data/sessions/$UUID.ctx"
-    report "n/a (no status line render for this session yet)" "$(ctx35 --)" \
+    report "n/a (no request measured for this session yet)" "$(ctx35 --)" \
         "case 35: with no figure of its own, the overview says it does not know"
     report null "$(sess "$W35" -- --json | jq -r '.context_pct')" "case 35: ... and --json says null"
     printf '57785 0 -\n' > "$W35/data/sessions/$UUID.ctx"
-    report "n/a (no status line render for this session yet)" "$(ctx35 --)" \
+    report "n/a (no request measured for this session yet)" "$(ctx35 --)" \
         "case 35: ... and so with no window in its figure"
+    # Right after a compaction, and before the first request, the payload carries
+    # no usage and the status line publishes 0 tokens: unknown, not an empty context.
+    printf '0 1000000 367000\n' > "$W35/data/sessions/$UUID.ctx"
+    report "n/a (no request measured for this session yet)" "$(ctx35 --)" \
+        "case 35: ... and so with no tokens in its figure (a compaction just ran)"
+    report null "$(sess "$W35" -- --json | jq -r '.context_pct')" "case 35: ... and --json says null"
 
     # Outside any session there is no "this session" to report: no id in the
     # environment, and no Claude Code among the ancestors of a detached process.

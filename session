@@ -3,9 +3,10 @@
 # of the plan's rate limits, with a guard mode for pacing multi-agent jobs.
 #
 # Shows the 5-hour and weekly (7-day) rate-limit %s + reset countdowns (the caps
-# that actually gate the session), plus context-window fill. Source: the cache the
-# statusline writes (<data root>/last-status.<login>.json) from its
-# stdin `rate_limits`. Reset countdowns and pace caps are computed live.
+# that actually gate the session), plus context-window fill. Source of the
+# limits: the cache the statusline writes (<data root>/last-status.<login>.json)
+# from its stdin `rate_limits`; of the fill: the session's own
+# <data root>/sessions/<sid>.ctx. Reset countdowns and pace caps are computed live.
 #
 # Multi-account (`session account`): everything limit-related is keyed by the
 # LOGIN — the email in $CLAUDE_CONFIG_DIR/.claude.json — because rate-limit
@@ -3530,19 +3531,20 @@ fi
 
 # A session's context fill: the tokens its last request carried over its model's
 # window, both from sessions/<sid>.ctx, which the status line rewrites on every
-# render of that session. Never from the login's cache, for two reasons. That
-# cache holds the context of whichever session on the login last moved the
-# rate-limit figures, not the one asking. And the payload's used_percentage is
-# Claude Code's own figure, which from 2.1.336 is a share of the auto-compact
-# window (400,000 on a 1M model) capped at 100, so a session whose automatic
-# compaction is switched off reads 100% from 400,000 tokens on. Sets ctx (whole
-# per cent, -1 when unknown), ctx_tok and ctx_win.
+# render of that session. Not from the payload's used_percentage, which a login's
+# cache once carried: Claude Code's own figure, which from 2.1.336 is a share of
+# the auto-compact window (by default 400,000 on a 1M model) capped at 100, so a
+# session whose automatic compaction is switched off reads 100% from there on
+# (read from the field's description in the 2.1.336 binary, and matched by the
+# logged figures). Zero tokens is no figure: the payload carries no usage before
+# a session's first request or right after a compaction, and the status line
+# publishes that as 0. Sets ctx (whole per cent, -1 when unknown), ctx_tok, ctx_win.
 context_fill() {  # SID
   local tok="" win="" rest
   ctx=-1; ctx_tok=""; ctx_win=""
   [ -n "$1" ] && [ -r "$SESSION_SNAPDIR/$1.ctx" ] || return 0
   read -r tok win rest < "$SESSION_SNAPDIR/$1.ctx" || true
-  case "$tok" in ''|*[!0-9]*) return 0 ;; esac
+  case "$tok" in ''|*[!0-9]*|0) return 0 ;; esac
   case "$win" in ''|*[!0-9]*|0) return 0 ;; esac
   ctx=$(( (tok * 100 + win / 2) / win )); ctx_tok=$tok; ctx_win=$win
 }
@@ -4336,7 +4338,7 @@ printf "  5-hour   %s  %-5s %-24s (%s)\n" "$(barq "$five" "$f_stale")" "$(pctq "
 printf "  weekly   %s  %-5s %-24s (%s)\n" "$(barq "$week" "$w_stale")" "$(pctq "$week" "$w_stale")" "$(cdw)" "$W_LBL"
 context_fill "${sid:-}"
 if [ -z "${sid:-}" ]; then ctx_note="(not run inside a session)"
-elif [ "$ctx" -lt 0 ]; then ctx_note="(no status line render for this session yet)"
+elif [ "$ctx" -lt 0 ]; then ctx_note="(no request measured for this session yet)"
 else ctx_note="$(ktok "$ctx_tok") of $(ktok "$ctx_win") tokens (this session)"
 fi
 printf "  context  %s  %-5s %s\n"         "$(bar "$ctx")"  "$(pct "$ctx")" "$ctx_note"
