@@ -57,11 +57,16 @@ import type { MainLoop } from './main-loop'
 // asked for: nothing is reloaded while it is away, whatever the marker does, and
 // a reload waiting for an idle moment is dropped. The marker is read through
 // the link, so a change in its mtime across a move compares two files and is no
-// switch; the move itself takes the new mtime as seen. The starting login's
-// connector calls made while away fail, and Claude Code reads that as an expired
-// MCP session until the next reload, so coming home reloads once, bare. The
-// folder is read with `realPath`, which the engine computes on every call (seen
-// on Claude Code 2.1.340); a look that fails or carries none reads as unchanged.
+// switch; the move itself takes the new mtime as seen. Coming home reloads
+// once, bare, so the session is on its own login's connector list again
+// whatever was reloaded while it was away. Connector calls failing while away
+// was not seen: on real logins a home-login connector in a session that was not
+// reloaded answered before the move, long after it and after coming back; which
+// account it acts as while away was not observed. The starting folder is read
+// from the link's `home` sibling, so a copy of this module that starts while
+// the session is away still knows it. A folder is read with `realPath`, which
+// the engine computes on every call (seen on Claude Code 2.1.340); a look that
+// fails or carries none reads as unchanged.
 //
 // Two shorter routes did not work when tested. MCP_DISCOVERY_CACHE=1 arms
 // Claude Code's own login-change watcher, but the watcher reads the identity a
@@ -89,11 +94,18 @@ export const register = (on: On, loop: MainLoop) => {
     const path = (await $.env.get('SESSION_LOGIN_SWITCH_MARKER')) || `${cfg}/${MARKER}`
     // 0 while there is no marker, so the first one ever written is a switch too.
     const mtime = () => $.fs.stat(path).then((s) => s.mtimeMs, () => 0)
-    // Where the config directory leads now; undefined where it cannot be
-    // resolved, which a poll reads as unchanged.
-    const folder = () => $.fs.stat(cfg, { resolve: true }).then((s) => s.realPath, () => undefined)
-    const home = await folder()
-    let where = home
+    // Where a path leads now; undefined where it cannot be resolved, which a
+    // poll reads as unchanged.
+    const folder = (p: string) => $.fs.stat(p, { resolve: true }).then((s) => s.realPath, () => undefined)
+    let where = await folder(cfg)
+    // The folder the session started on: the borrow link's `home` sibling when
+    // there is one, since this module may start while the session is away. A
+    // `home` that is no link (a config directory that merely ends in `cfg`)
+    // says nothing about it.
+    const sibling = cfg.endsWith('/cfg')
+      ? await $.fs.stat(`${cfg.slice(0, -3)}home`, { resolve: true }).then((s) => (s.isLink ? s.realPath : undefined), () => undefined)
+      : undefined
+    const home = sibling ?? where
     let seen = await mtime()
     // The reload a switch asked for and the idle main loop has not run yet:
     // its note, '' for none.
@@ -101,7 +113,7 @@ export const register = (on: On, loop: MainLoop) => {
     $.clock.every(POLL_MS, () => {
       void (async () => {
         // The folder before the marker, which is read through it.
-        const here = (await folder()) ?? where
+        const here = (await folder(cfg)) ?? where
         const now = await mtime()
         if (here !== where) {
           where = here

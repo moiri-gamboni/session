@@ -3,29 +3,34 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const CFG = '/cfg'
+const HOME_LINK = '/home'
 const MARKER = `${CFG}/.session-login-switch`
 const START = { cwd: '/w', surface: 'terminal', isInteractive: true } as const
 
 // The world beneath the module: a clock that moves only when the test moves it,
 // the environment it reads, the marker at `marker` (its mtime, undefined: no
 // marker yet; its text, undefined: unreadable), the folder the config directory
-// resolves to (`real`, undefined: it cannot be resolved), every path it stats,
-// and every command it runs as the person would type it, refused when `refuse`
-// says so.
+// resolves to (`real`, undefined: it cannot be resolved) and the one its `home`
+// sibling does (`home`, undefined: none; `homeIsLink` false: a folder that is no
+// link), every path it stats, and every command it runs as the person would type
+// it, refused when `refuse` says so. Where the marker is read through the config
+// directory, `markerAt` gives its mtime for each folder it can resolve to
+// (absent there: no marker).
 function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG }, marker = MARKER, refuse = false }:
   { env?: Record<string, string>; marker?: string; refuse?: boolean } = {}) {
   const clock = mock.clock(on)
   mock.env(on, env)
-  const fs: { mtime?: number; text?: string; real?: string; asked: string[] } = { asked: [] }
+  const fs: { mtime?: number; markerAt?: Record<string, number>; text?: string; real?: string; home?: string; homeIsLink?: boolean; asked: string[] } = { asked: [] }
+  const dir = (realPath: string | undefined, isLink = true) => realPath === undefined
+    ? { deny: 'ENOENT' as const }
+    : { value: { kind: 'dir' as const, size: 0, mtimeMs: 1, isLink, realPath } }
   on('fs.stat', ($, e) => {
     fs.asked.push(e.path)
-    if (e.path === CFG) {
-      return e.resolve && fs.real !== undefined
-        ? { value: { kind: 'dir', size: 0, mtimeMs: 1, isLink: true, realPath: fs.real } }
-        : { deny: 'ENOENT' }
-    }
-    return e.path === marker && fs.mtime !== undefined
-      ? { value: { kind: 'file', size: 14, mtimeMs: fs.mtime, isLink: false } }
+    if (e.path === CFG) return dir(e.resolve ? fs.real : undefined)
+    if (e.path === HOME_LINK) return dir(e.resolve ? fs.home : undefined, fs.homeIsLink)
+    const mtime = fs.markerAt && fs.real !== undefined ? fs.markerAt[fs.real] : fs.mtime
+    return e.path === marker && mtime !== undefined
+      ? { value: { kind: 'file', size: 14, mtimeMs: mtime, isLink: false } }
       : { deny: 'ENOENT' }
   })
   on('fs.read', ($, e) =>
@@ -341,6 +346,75 @@ test('a poll that cannot resolve the config directory counts it as where it was'
   w.fs.mtime = 1000
   await $.session.start(START)
   w.fs.real = undefined
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual([NOTE])
+})
+
+// The module starts again on an enable, a respawn or a reload of changed code,
+// and the session may be away then: the folder it started on is the one the
+// link's `home` sibling names, not wherever the config directory leads now.
+test('a module that starts while the folder is away still knows where home is', async ($, on) => {
+  const w = world(on)
+  w.fs.real = AWAY
+  w.fs.home = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  await w.clock.advance(10_000)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(10_000)
+  expect(w.runs).toEqual([])
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  w.fs.mtime = 3000
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins', NOTE])
+})
+
+// Read through the link, each folder has its own marker, so coming home can
+// show an mtime unlike the one seen away. That is two files, not a switch.
+test('a different marker at the other folder is no switch when the session returns', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.markerAt = { [HOME]: 1000, [AWAY]: 500 }
+  w.fs.text = SWITCH
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+test('nor is the absence of a marker at the other folder', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.markerAt = { [HOME]: 1000 }
+  w.fs.text = SWITCH
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+// A config directory that merely ends in `cfg`, with something named `home`
+// beside it that is no link, is not a borrow link: the session is not away.
+test('a config directory named cfg beside a home that is no link still reloads on a switch', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.home = '/srv/home'
+  w.fs.homeIsLink = false
+  w.fs.mtime = 1000
+  await $.session.start(START)
   w.fs.mtime = 2000
   w.fs.text = SWITCH
   await w.clock.advance(5_000)
