@@ -3748,6 +3748,8 @@ else
         "cov: ... credits login a only the delta its own row carries"
     report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_total_usd == 3')" \
         "cov: ... and a's tracked total agrees"
+    report true "$(printf '%s' "$j" | jq -r '.seven_day.tracked_usd == 3')" \
+        "cov: ... and in the weekly window too"
 
     WCM=$(world); mklogin "$WCM" b@example.com
     mkcache "$WCM" b@example.com 50 20 "$FR" "$WR"
@@ -3756,6 +3758,8 @@ else
     report 0 "$rc" "cov: ... the same log read as login b exits 0"
     report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_usd == 2')" \
         "cov: ... credits login b the stretch its own row carries"
+    report true "$(printf '%s' "$j" | jq -r '.seven_day.tracked_usd == 2')" \
+        "cov: ... and in the weekly window too"
 fi
 }
 
