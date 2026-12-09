@@ -432,7 +432,7 @@ Use this when one session, started on a secondary config folder with a login of 
 
 What the launcher and the two folders must provide:
 
-- `session borrow on|off` exits 0 when it moved or was already there, 1 when it refused with nothing changed, 2 for a missing or unknown word. `on` refuses while a token renewal or credential write is under way in the folder being left; the refusal says to try again in a moment.
+- `session borrow on|off` exits 0 when it moved or was already there, 1 when it refused with nothing changed, 2 for a missing or unknown word. Either word refuses while a token renewal or credential write is under way in the folder being left; the refusal says to try again in a moment.
 - Whatever starts Claude Code makes, for each session, a directory `D` on storage that outlives the session and everything it started, holding symbolic links `D/cfg` and `D/home` to the session's home folder, and starts the session with `CLAUDE_CONFIG_DIR=D/cfg`. A session without them cannot borrow, an editor extension's among them: `on` refuses, and it must be closed and resumed from such a launcher. The verb repoints `cfg` and never creates or removes a link; nothing removes one while anything started through it may still run, because Claude Code re-creates a removed path as a real directory with no login.
 - That launcher exports `CLAUDE_CODE_PLUGIN_CACHE_DIR`, naming the home folder's `plugins` directory by its real path, or plugin installs record the plugins path as spelled through the link (seen).
 - The user settings the session starts with carry `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in `env`, so that Claude Code's account dialog does not stop the first request after a move.

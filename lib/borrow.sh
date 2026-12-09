@@ -2,9 +2,9 @@
 # `session borrow on|off`: move one running session onto the primary config
 # folder's login, or back to the folder it started on.
 #
-# SOURCED by `session` after lib/account.sh, whose acct_token_ok and
-# acct_signin_ended the credential test below uses, and dispatched from the
-# `account` line, after those are defined.
+# SOURCED by `session` after lib/account.sh, and dispatched from the line after
+# `account`'s, once the credential test below can call `session`'s
+# acct_token_ok and lib/account.sh's acct_signin_ended.
 #
 # What makes the move possible is a borrow link: Claude Code is launched with
 # CLAUDE_CONFIG_DIR naming <D>/cfg, a symbolic link, beside <D>/home, a second
@@ -98,7 +98,7 @@ $held"
 }
 
 borrow_on() {
-  local d e missing=""
+  local d e creds missing=""
   if ! d=$(session_borrow_dir); then
     if [ "$SESSION_CFG" -ef "$SESSION_PRIMARY_CFG" ]; then
       echo "session borrow: this session is already on the primary config folder's login: nothing to borrow" >&2
@@ -111,7 +111,8 @@ borrow_on() {
     echo "session: already spending from the primary config folder's login ($(borrow_name "$SESSION_PRIMARY_CFG"))"
     return 0
   fi
-  if ! { acct_token_ok "$SESSION_PRIMARY_CFG/.credentials.json" && ! acct_signin_ended "$SESSION_PRIMARY_CFG/.credentials.json"; }; then
+  creds="$SESSION_PRIMARY_CFG/.credentials.json"
+  if ! acct_token_ok "$creds" || acct_signin_ended "$creds"; then
     echo "session borrow: the primary config folder has no usable file login (signed out, ended, or kept in a keychain): nothing was changed" >&2
     return 1
   fi
