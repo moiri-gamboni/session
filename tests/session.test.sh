@@ -2782,6 +2782,79 @@ else
 fi
 }
 
+# Going home waits on the folder being left, which is the primary one by then.
+sec_borrow_lock_busy_off() {
+echo "--- session borrow off, a renewal or a write under way in the folder being left ---"
+
+if ! have jq; then
+    skip "session borrow off, lock held" "no jq"
+else
+    b=$(borrow_world)
+    bp=$(cd -P "$b" && pwd -P)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    mkdir "$b/primary-cfg/.oauth_refresh.lock"
+    out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow off 2>&1 >/dev/null); rc=$?
+    report "1 session borrow: a token renewal or a credential write is under way in primary-cfg ($bp/primary-cfg/.oauth_refresh.lock); nothing was changed, try again in a moment" \
+        "$rc $out" "borrow off: a lock held in the folder being left refuses, naming it"
+    report "$b/primary-cfg" "$(readlink "$b/link/cfg")" "borrow off: ... the link has not moved"
+    report "$b/primary-cfg/.oauth_refresh.lock" "$(borrow_locks_left "$b")" "borrow off: ... the held lock is still there and no other is left"
+fi
+}
+
+# What the move does to the link and when: one rename of a new link over cfg,
+# so that no reader finds cfg missing (a delete and a create of cfg in its
+# directory would be that), and under the four locks of the folder being left,
+# still held when the rename runs. The first is read off an inotifywait on the
+# link's directory around the move there and back, the second off a perl that
+# notes which lock directories exist when the rename is asked of it.
+sec_borrow_one_rename() {
+echo "--- session borrow, one rename under its locks ---"
+
+if ! have jq || ! have perl; then
+    skip "session borrow, one rename" "no jq or perl"
+elif ! have inotifywait; then
+    skip "session borrow, one rename" "no inotifywait"
+else
+    b=$(borrow_world)
+    mkdir "$b/shim"
+    cat > "$b/shim/perl" <<SHIM
+#!/bin/sh
+case "\$*" in *rename*)
+    for l in home-cfg/.oauth_refresh.lock home-cfg.lock home-cfg/.storage-write.lock home-cfg/.claude.json.lock \\
+             primary-cfg/.oauth_refresh.lock primary-cfg.lock primary-cfg/.storage-write.lock primary-cfg/.claude.json.lock; do
+        [ -d "$b/\$l" ] && echo "\$l" >> "$b/held-at-rename"
+    done
+    echo -- >> "$b/held-at-rename" ;;
+esac
+exec "$(command -v perl)" "\$@"
+SHIM
+    chmod +x "$b/shim/perl"
+
+    inotifywait -m --format '%e %f' -e create -e delete -e moved_from -e moved_to "$b/link" > "$b/events" 2> "$b/events.err" &
+    ipid=$!
+    n=0; while ! grepq 'Watches established' "$b/events.err" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    bsess "$b" PATH="$b/shim:$PATH" -- borrow on >/dev/null 2>&1
+    bsess "$b" PATH="$b/shim:$PATH" -- borrow off >/dev/null 2>&1
+    : > "$b/link/done"
+    n=0; while ! grepq '^CREATE done$' "$b/events" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill "$ipid"; wait "$ipid"
+
+    report "MOVED_TO MOVED_TO" "$(awk '$2 == "cfg" { printf "%s%s", sep, $1; sep = " " }' "$b/events")" \
+        "borrow on and off: the only event on cfg is a new link moved over it, once for each"
+    report "home-cfg/.oauth_refresh.lock
+home-cfg.lock
+home-cfg/.storage-write.lock
+home-cfg/.claude.json.lock
+--
+primary-cfg/.oauth_refresh.lock
+primary-cfg.lock
+primary-cfg/.storage-write.lock
+primary-cfg/.claude.json.lock
+--" "$(cat "$b/held-at-rename")" \
+        "borrow on and off: all four locks of the folder being left are held when the rename runs"
+fi
+}
+
 sec_borrow_lock_stale() {
 echo "--- session borrow, a lock nobody holds any more ---"
 
