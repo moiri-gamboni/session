@@ -246,8 +246,9 @@ fi
 #   17 lines_added  18 lines_removed             (cumulative)
 #   19 model_id  20 prompt_id                    (strings, "-" if absent;
 #     prompt_id joins samples to turn-log turns by time-bracket or id)
-#   21 account                                   (login email; readers filter on
-#     it so attribution never mixes accounts — windows are per-login)
+#   21 account                                   (login email; attribution credits
+#     each cost delta to the login of the row that carries it, so it never mixes
+#     accounts — windows are per-login)
 # Only columns 1-8 are read by the attribution estimator (8 separates two
 # processes rendering under one sid, so deltas stay within a process); the rest are logged
 # so the history exists when a view wants them (`session time` v1, cache-
