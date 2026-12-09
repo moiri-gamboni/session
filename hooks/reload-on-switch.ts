@@ -99,8 +99,13 @@ export const register = (on: On, loop: MainLoop) => {
     const folder = (p: string) => $.fs.stat(p, { resolve: true }).then((s) => s.realPath, () => undefined)
     let where = await folder(cfg)
     // The folder the session started on: the borrow link's `home` sibling when
-    // there is one, since this module may start while the session is away.
-    const home = (cfg.endsWith('/cfg') ? await folder(`${cfg.slice(0, -3)}home`) : undefined) ?? where
+    // there is one, since this module may start while the session is away. A
+    // `home` that is no link (a config directory that merely ends in `cfg`)
+    // says nothing about it.
+    const sibling = cfg.endsWith('/cfg')
+      ? await $.fs.stat(`${cfg.slice(0, -3)}home`, { resolve: true }).then((s) => (s.isLink ? s.realPath : undefined), () => undefined)
+      : undefined
+    const home = sibling ?? where
     let seen = await mtime()
     // The reload a switch asked for and the idle main loop has not run yet:
     // its note, '' for none.
