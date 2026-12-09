@@ -81,9 +81,11 @@ borrow_locked() {  # D TARGET
   for l in "$o/.oauth_refresh.lock:60" "$o.lock:60" "$o/.storage-write.lock:15" "$o/.claude.json.lock:60"; do
     p=${l%:*}
     acct_dir_lock "$p" "${l##*:}"; rc=$?
-    # The twin sits beside the folder, where it may not be ours to write, and
-    # Claude Code goes without it then too.
-    [ "$p" = "$o.lock" ] && [ "$rc" = 2 ] && continue
+    # A lock that cannot be created (the folder is gone, or not ours to write,
+    # or for the twin its parent is not) means nothing can be writing there, so
+    # it is skipped: the way home must not be refused for a folder that has gone.
+    # One that is held still refuses.
+    [ "$rc" = 2 ] && continue
     if [ "$rc" != 0 ]; then
       borrow_unlock "$held"
       echo "session borrow: a token renewal or a credential write is under way in ${o##*/} ($p); nothing was changed, try again in a moment" >&2

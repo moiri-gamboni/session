@@ -2797,6 +2797,25 @@ else
 fi
 }
 
+# Where no lock can be made, nothing can be in flight: the way home is not
+# refused for a folder that has gone away.
+sec_borrow_off_folder_gone() {
+echo "--- session borrow off, the folder being left is gone ---"
+
+if ! have jq; then
+    skip "session borrow off, folder gone" "no jq"
+else
+    b=$(borrow_world)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    mv "$b/primary-cfg" "$b/primary-moved"
+    out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow off 2>&1); rc=$?
+    report "0 session: this session spends from its own login again (home-cfg)." "$rc $out" \
+        "borrow off: a folder that no longer exists does not keep the session from going home"
+    report yes "$([ "$b/link/cfg" -ef "$b/home-cfg" ] && echo yes || echo no)" "borrow off: ... and the link names the home folder"
+    report "" "$(borrow_locks_left "$b")" "borrow off: ... leaving no lock behind"
+fi
+}
+
 # A session parked on its limit has the waiter armed against its own login's
 # reset. Moving the session's link is the wake-up: the login that gates it is
 # another one now. Without inotifywait the waiter polls every 15 s, which is not
