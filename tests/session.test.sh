@@ -3429,6 +3429,42 @@ else
 fi
 }
 
+sec_cov_usage_two_logins() {
+echo "--- cov: usage attribution for a session that spent on two logins ---"
+
+if ! have jq; then
+    skip "cov: usage two logins" "no jq"
+else
+    # One session, one process (its clock only grows), the login column
+    # alternating a, b, a: the rows both a borrowed round trip and an ordinary
+    # `session account use` swap leave. Each cost delta belongs to the login on
+    # the row that carries it, so the 2.0 between the first two rows is b's and
+    # the 3.0 after is a's. Matching rows into a stream per login instead would
+    # hand b's stretch to a's next row.
+    NOWI=$(date +%s); FR=$(( NOWI + 600 )); WR=$(( NOWI + 6000 ))
+    WCL=$(world); mklogin "$WCL" a@example.com
+    mkcache "$WCL" a@example.com 50 20 "$FR" "$WR"
+    { slog_row $(( NOWI - 300 )) "$UUID" 1.0 10 5 "$FR" "$WR" 1000 a@example.com
+      slog_row $(( NOWI - 200 )) "$UUID" 3.0 30 9 "$FR" "$WR" 2000 b@example.com
+      slog_row $(( NOWI - 100 )) "$UUID" 6.0 40 9 "$FR" "$WR" 3000 a@example.com
+    } > "$WCL/data/session-log.tsv"
+    j=$(sess "$WCL" -- usage --json); rc=$?
+    report 0 "$rc" "cov: usage --json for a session that spent on two logins exits 0"
+    report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_usd == 3')" \
+        "cov: ... credits login a only the delta its own row carries"
+    report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_total_usd == 3')" \
+        "cov: ... and a's tracked total agrees"
+
+    WCM=$(world); mklogin "$WCM" b@example.com
+    mkcache "$WCM" b@example.com 50 20 "$FR" "$WR"
+    cp "$WCL/data/session-log.tsv" "$WCM/data/session-log.tsv"
+    j=$(sess "$WCM" -- usage --json); rc=$?
+    report 0 "$rc" "cov: ... the same log read as login b exits 0"
+    report true "$(printf '%s' "$j" | jq -r '.five_hour.tracked_usd == 2')" \
+        "cov: ... credits login b the stretch its own row carries"
+fi
+}
+
 sec_cov_usage2() {
 echo "--- cov: usage attribution with two processes on one session id ---"
 
