@@ -45,11 +45,14 @@ borrow_no_link() {
 }
 
 # Repoints D/cfg with one rename, so a reader never finds it missing: the new
-# link is made beside it and moved over it. perl, because BSD mv has no -T.
+# link is made beside it and moved over it. perl, because BSD mv has no -T. The
+# link is made with -n: a leftover under the same name that points at a directory
+# would otherwise have the new link made inside that directory, with success
+# reported and the leftover moved over cfg.
 borrow_repoint() {  # D TARGET
   local d="$1" tmp err
   tmp="$d/cfg.borrow.$$"
-  err=$({ ln -s "$2" "$tmp" && perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$d/cfg"; } 2>&1) && return 0
+  err=$({ ln -sn "$2" "$tmp" && perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$d/cfg"; } 2>&1) && return 0
   rm -f "$tmp"
   echo "session borrow: could not repoint $d/cfg: $err; nothing was changed" >&2
   return 1

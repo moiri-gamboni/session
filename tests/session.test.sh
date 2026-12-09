@@ -2745,6 +2745,21 @@ else
 fi
 }
 
+# The temporary link is named for the verb's pid. One left under that name that
+# points at a directory must make the new link fail, not land inside that
+# directory and let the rename move the leftover over cfg. The leftover is
+# planted from inside the shell that calls the function, which knows the pid.
+sec_borrow_leftover_link() {
+echo "--- session borrow, a leftover temporary link ---"
+
+b=$(borrow_world); mkdir "$b/decoy"
+out=$(bash -c '. "$1"; ln -s "$2" "$3/cfg.borrow.$$"; borrow_repoint "$3" "$4"' _ "$SDIR/lib/borrow.sh" "$b/decoy" "$b/link" "$b/primary-cfg" 2>&1); rc=$?
+report 1 "$rc" "borrow repoint: a leftover link to a directory under its temporary name fails it"
+report yes "$(case "$out" in "session borrow: could not repoint $b/link/cfg: "*"; nothing was changed") echo yes ;; *) echo no ;; esac)" "borrow repoint: ... saying so"
+report "" "$(ls -A "$b/decoy")" "borrow repoint: ... and nothing was made inside that directory"
+report "$b/home-cfg cfg home" "$(readlink "$b/link/cfg") $(cd "$b/link" && echo *)" "borrow repoint: ... the link has not moved and the leftover is cleared"
+}
+
 # The move waits for every lock Claude Code takes around a credential or config
 # write of the folder being left, and refuses when one stays held; the waits are
 # the behaviour under test, about a second each at SESSION_LOCK_WAIT=1.
