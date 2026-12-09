@@ -40,14 +40,19 @@ cc_detach() {  # COMMAND ARGS...
 }
 
 # What the hook does: start a waiter for a session that was closed by exit or by
-# its window or process going away, when it is an interactive one. The headless
-# run that compaction itself starts is a session too, and ends with reason
-# `other`; its entrypoint (`sdk-cli`) is what separates them, and the
-# guard in `session` stops anything it triggers before it gets here.
+# its window or process going away, when it is an interactive one that is not
+# spending from a borrowed login (session_borrowing). The headless run that
+# compaction itself starts is a session too, and ends with reason `other`; its
+# entrypoint (`sdk-cli`) is what separates them, and the guard in `session`
+# stops anything it triggers before it gets here.
 cc_session_end() {  # SID REASON TRANSCRIPT CWD
   [ "${SESSION_CLOSE_COMPACT:-on}" = on ] || return 0
   case "$2" in prompt_input_exit|other) ;; *) return 0 ;; esac
   [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || return 0
+  # The conversation's cache is on the borrowed login, and nothing may spend
+  # there once the window is closed. Run from the home folder instead, the
+  # compaction would read the whole context uncached.
+  session_borrowing && return 0
   case "$1" in ''|*[!0-9A-Za-z-]*) return 0 ;; esac
   [ -d "$SESSION_DATA" ] || return 0
   cc_detach bash "$SESSION_HOME/session" --close-compact-wait "$1" "$3" "$4" "$(session_login_read)"

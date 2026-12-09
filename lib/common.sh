@@ -310,6 +310,29 @@ session_nondefault_cfg() {
   [ "$(realpath_of "$SESSION_CFG")" != "$(realpath_of "$SESSION_PRIMARY_CFG")" ]
 }
 
+# A borrow link is what lets one running session change which config folder it
+# spends from: Claude Code is launched with CLAUDE_CONFIG_DIR naming <D>/cfg, a
+# symbolic link that `session borrow` repoints, beside <D>/home, a symbolic link
+# to the folder the session started on that never moves. Whatever launches
+# Claude Code makes both; the readers here only recognise them. Prints D and
+# returns 0 for such a config dir, returns 1 and prints nothing for any other,
+# so a plain symlinked config dir is not mistaken for one. A trailing slash is
+# dropped first: a link named with one is followed by -L's test.
+session_borrow_dir() {
+  local c="${SESSION_CFG%/}" d
+  [ -L "$c" ] && [ "${c##*/}" = cfg ] || return 1
+  case "$c" in */*) d="${c%/*}"; [ -n "$d" ] || d=/ ;; *) d=. ;; esac
+  [ -L "$d/home" ] || return 1
+  printf '%s\n' "$d"
+}
+
+# True while the session spends from a folder other than the one it started on.
+session_borrowing() {
+  local d
+  d=$(session_borrow_dir) || return 1
+  [ ! "$d/cfg" -ef "$d/home" ]
+}
+
 # ── Time ─────────────────────────────────────────────────────────────────────
 now_epoch() { printf '%s\n' "${SESSION_NOW:-$(date +%s)}"; }
 

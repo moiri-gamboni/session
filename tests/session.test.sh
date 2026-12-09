@@ -945,6 +945,77 @@ mklogin() {  # WORLD EMAIL — the config dir's identity, which keys the cache
     printf '{"oauthAccount":{"emailAddress":"%s"}}\n' "$2" > "$1/cfg/.claude.json"
 }
 
+# The waiter fails closed when it cannot find a claude ancestor, so a test
+# that expects it to ARM has to supply one. Running the CLI under a parent
+# whose argv[0] is `claude` is what production looks like; without this the
+# arming cases pass natively only because the suite itself runs inside a
+# Claude Code session, and fail in a container that has no such ancestor.
+cat > "$TMP/asclaude.sh" <<'ASCEOF'
+# $1 = the session binary; the rest are its arguments. Reached as
+#   bash -c 'exec -a claude bash "$@"' _ asclaude.sh <bin> <args...>
+b=$1; shift
+timeout 60 bash "$b" "$@"
+ASCEOF
+claude_sess() {  # WORLD [VAR=VAL ...] -- <session args>
+    local w=$1; shift
+    local e=""
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do e="$e $1"; shift; done
+    [ "${1:-}" = -- ] && shift
+    env -i PATH="$PATH" HOME="$FH" TZ=UTC \
+        CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
+        CLAUDE_CODE_SESSION_ID="$UUID" $e \
+        bash -c 'exec -a claude bash "$@"' _ "$TMP/asclaude.sh" "$BIN" "$@"
+}
+
+# A world for `session borrow`: two config dirs, each with its own file login
+# and identity, the ten entries a borrowing session must share (real directories
+# in the primary one, links to them in the home one), a data root, and a borrow
+# link directory whose cfg and home both name the home folder. Prints the world's
+# directory; its pieces are $b/home-cfg, $b/primary-cfg, $b/data and $b/link.
+borrow_world() {
+    local b c e
+    b=$(mktemp -d "$TMP/b.XXXXXX")
+    mkdir -p "$b/home-cfg" "$b/primary-cfg" "$b/data/sessions" "$b/data/panes" "$b/link"
+    for c in home primary; do
+        printf '{"claudeAiOauth":{"accessToken":"tok","refreshTokenExpiresAt":4000000000000}}\n' > "$b/$c-cfg/.credentials.json"
+        printf '{"oauthAccount":{"emailAddress":"%s@example.com"}}\n' "$c" > "$b/$c-cfg/.claude.json"
+    done
+    for e in projects sessions plugins shell-snapshots session-env file-history paste-cache tasks plans .session-compact-off; do
+        mkdir "$b/primary-cfg/$e"
+        ln -s "$b/primary-cfg/$e" "$b/home-cfg/$e"
+    done
+    ln -s "$b/home-cfg" "$b/link/home"
+    ln -s "$b/home-cfg" "$b/link/cfg"
+    printf '%s\n' "$b"
+}
+
+# bsess WORLD [VAR=VAL ...] -- <session args>: `sess` for a session launched
+# through the world's borrow link. The caller's assignments come last, so they win.
+bsess() {
+    local b=$1; shift
+    sess "$b" CLAUDE_CONFIG_DIR="$b/link/cfg" SESSION_PRIMARY_CFG="$b/primary-cfg" \
+        SESSION_DATA_DIR="$b/data" SESSION_ACCOUNTS_DIR="$b/accounts" "$@"
+}
+
+# claude_bsess WORLD [VAR=VAL ...] -- <session args>: `claude_sess` through the
+# same link.
+claude_bsess() {
+    local b=$1; shift
+    claude_sess "$b" CLAUDE_CONFIG_DIR="$b/link/cfg" SESSION_PRIMARY_CFG="$b/primary-cfg" \
+        SESSION_DATA_DIR="$b/data" "$@"
+}
+
+# The lock directories Claude Code takes around a credential or config write,
+# for both folders of a borrow world: the ones that exist, one per line.
+borrow_locks_left() {  # WORLD
+    local f l
+    for f in home-cfg primary-cfg; do
+        for l in "$1/$f/.oauth_refresh.lock" "$1/$f/.storage-write.lock" "$1/$f/.claude.json.lock" "$1/$f.lock"; do
+            if [ -e "$l" ]; then printf '%s\n' "$l"; fi
+        done
+    done
+}
+
 # A PATH holding the usual tools MINUS one, for the "this host has no tmux"
 # branches. Symlinks, so the excluded name is genuinely unreachable.
 minipath() {  # EXCLUDED -> bin dir
@@ -2393,27 +2464,6 @@ else
     # prompt (REWUPS) is what installs made before that entry was retired still run.
     REWUPS=$(printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit"}' "$UUID")
 
-    # The waiter fails closed when it cannot find a claude ancestor, so a test
-    # that expects it to ARM has to supply one. Running the CLI under a parent
-    # whose argv[0] is `claude` is what production looks like; without this the
-    # arming cases pass natively only because the suite itself runs inside a
-    # Claude Code session, and fail in a container that has no such ancestor.
-    cat > "$TMP/asclaude.sh" <<'ASCEOF'
-# $1 = the session binary; the rest are its arguments. Reached as
-#   bash -c 'exec -a claude bash "$@"' _ asclaude.sh <bin> <args...>
-b=$1; shift
-timeout 60 bash "$b" "$@"
-ASCEOF
-    claude_sess() {  # WORLD [VAR=VAL ...] -- <session args>
-        local w=$1; shift
-        local e=""
-        while [ $# -gt 0 ] && [ "$1" != -- ]; do e="$e $1"; shift; done
-        [ "${1:-}" = -- ] && shift
-        env -i PATH="$PATH" HOME="$FH" TZ=UTC \
-            CLAUDE_CONFIG_DIR="$w/cfg" SESSION_DATA_DIR="$w/data" \
-            CLAUDE_CODE_SESSION_ID="$UUID" $e \
-            bash -c 'exec -a claude bash "$@"' _ "$TMP/asclaude.sh" "$BIN" "$@"
-    }
     NOWI=$(date +%s)
 
     mkcache "$W17" me@example.com 10 10 $(( NOWI + 3600 )) $(( NOWI + 36000 ))
@@ -2550,6 +2600,250 @@ ASCEOF
     else
         skip "case 17: login switch mid-wait" "no inotifywait (the poll fallback would take 15s a turn)"
     fi
+fi
+}
+
+# ── session borrow ───────────────────────────────────────────────────────────
+# The verb repoints a session's borrow link (<D>/cfg beside <D>/home) onto the
+# primary config folder and back. Each section below builds its own world with
+# borrow_world, so what one moves never reaches another.
+
+sec_borrow_on() {
+echo "--- session borrow on ---"
+
+if ! have jq; then
+    skip "session borrow on" "no jq"
+else
+    b=$(borrow_world)
+    out=$(bsess "$b" -- borrow on 2>"$b/err"); rc=$?
+    report 0 "$rc" "borrow on: exits 0"
+    report "session: this session now spends from the primary config folder's login (primary-cfg). Limits, /status, /login, /logout and session account act there, and the conversation is sent under that login's organisation. Its claude.ai connectors are left as they are (no reload). /return-login brings it back." \
+        "$out" "borrow on: prints what changed"
+    report "" "$(cat "$b/err")" "borrow on: ... and nothing on stderr"
+    report yes "$([ "$b/link/cfg" -ef "$b/primary-cfg" ] && echo yes || echo no)" "borrow on: the link now names the primary folder"
+    report "$b/home-cfg" "$(readlink "$b/link/home")" "borrow on: the home link does not move"
+    report "cfg home" "$(cd "$b/link" && echo *)" "borrow on: no temporary link is left in the link directory"
+fi
+}
+
+sec_borrow_off() {
+echo "--- session borrow off ---"
+
+if ! have jq; then
+    skip "session borrow off" "no jq"
+else
+    b=$(borrow_world)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    out=$(bsess "$b" -- borrow off 2>"$b/err"); rc=$?
+    report 0 "$rc" "borrow off: exits 0"
+    report "session: this session spends from its own login again (home-cfg)." "$out" "borrow off: prints what changed"
+    report "" "$(cat "$b/err")" "borrow off: ... and nothing on stderr"
+    report yes "$([ "$b/link/cfg" -ef "$b/home-cfg" ] && echo yes || echo no)" "borrow off: the link names the home folder again"
+    report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow off: ... by the home link's own target"
+fi
+}
+
+sec_borrow_twice() {
+echo "--- session borrow, repeated and misused ---"
+
+if ! have jq; then
+    skip "session borrow, repeated" "no jq"
+else
+    b=$(borrow_world)
+    out=$(bsess "$b" -- borrow off 2>&1); rc=$?
+    report "0 session: not borrowing: this session spends from its own login (home-cfg)" "$rc $out" \
+        "borrow off: at home it says so and exits 0"
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    out=$(bsess "$b" -- borrow on 2>&1); rc=$?
+    report "0 session: already spending from the primary config folder's login (primary-cfg)" "$rc $out" \
+        "borrow on: a second time it says so and exits 0"
+    report yes "$([ "$b/link/cfg" -ef "$b/primary-cfg" ] && echo yes || echo no)" "borrow on: ... with the link still on the primary folder"
+    out=$(bsess "$b" -- borrow 2>&1 >/dev/null); rc=$?
+    report "2 usage: session borrow on|off" "$rc $out" "borrow: no word is a usage error"
+    out=$(bsess "$b" -- borrow sideways 2>&1 >/dev/null); rc=$?
+    report "2 usage: session borrow on|off" "$rc $out" "borrow: an unknown word is a usage error"
+fi
+}
+
+sec_borrow_refuses_no_link() {
+echo "--- session borrow, a session with no borrow link ---"
+
+if ! have jq; then
+    skip "session borrow, no link" "no jq"
+else
+    w=$(world)
+    out=$(sess "$w" SESSION_PRIMARY_CFG="$TMP/some-other-dir" -- borrow on 2>&1 >/dev/null); rc=$?
+    nolink="session borrow: this session was not started through a borrow link, so its login cannot move. Close it and resume it from a launcher that makes one (README, \"Borrowing the primary folder's login\"); a session started by an editor extension cannot borrow"
+    report "1 $nolink" "$rc $out" "borrow on: a plain session is told it has no borrow link"
+    out=$(sess "$w" SESSION_PRIMARY_CFG="$TMP/some-other-dir" -- borrow off 2>&1 >/dev/null); rc=$?
+    report "1 $nolink" "$rc $out" "borrow off: ... and so is one asked to come back"
+    out=$(sess "$w" SESSION_PRIMARY_CFG="$w/cfg" -- borrow on 2>&1 >/dev/null); rc=$?
+    report "1 session borrow: this session is already on the primary config folder's login: nothing to borrow" "$rc $out" \
+        "borrow on: a session on the primary folder is told there is nothing to borrow"
+fi
+}
+
+sec_borrow_refuses_dead_login() {
+echo "--- session borrow, a primary folder without a usable login ---"
+
+if ! have jq; then
+    skip "session borrow, dead login" "no jq"
+else
+    dead="session borrow: the primary config folder has no usable file login (signed out, ended, or kept in a keychain): nothing was changed"
+    b=$(borrow_world)
+    rm "$b/primary-cfg/.credentials.json"
+    out=$(bsess "$b" -- borrow on 2>&1 >/dev/null); rc=$?
+    report "1 $dead" "$rc $out" "borrow on: a primary folder with no credential file is refused"
+    report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... and the link has not moved"
+    b=$(borrow_world)
+    printf '{"claudeAiOauth":{"accessToken":"tok","refreshTokenExpiresAt":1000,"expiresAt":1000}}\n' > "$b/primary-cfg/.credentials.json"
+    out=$(bsess "$b" -- borrow on 2>&1 >/dev/null); rc=$?
+    report "1 $dead" "$rc $out" "borrow on: a primary login whose sign-in has ended is refused"
+    report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... and the link has not moved"
+fi
+}
+
+sec_borrow_refuses_unshared() {
+echo "--- session borrow, folders that do not share their state ---"
+
+if ! have jq; then
+    skip "session borrow, unshared state" "no jq"
+else
+    b=$(borrow_world)
+    rm "$b/home-cfg/session-env" "$b/home-cfg/tasks"
+    mkdir "$b/home-cfg/session-env" "$b/home-cfg/tasks"
+    out=$(bsess "$b" -- borrow on 2>&1 >/dev/null); rc=$?
+    report "1 session borrow: the two config folders do not share: session-env tasks. A session moved now would leave that state behind; nothing was changed (README, \"Borrowing the primary folder's login\")" \
+        "$rc $out" "borrow on: entries that are separate directories are named, in list order, and refused"
+    report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... and the link has not moved"
+    b=$(borrow_world)
+    rm -r "$b/primary-cfg/plans"
+    out=$(bsess "$b" -- borrow on 2>&1 >/dev/null); rc=$?
+    report "1 session borrow: the two config folders do not share: plans. A session moved now would leave that state behind; nothing was changed (README, \"Borrowing the primary folder's login\")" \
+        "$rc $out" "borrow on: a link at home that dangles is not sharing either"
+fi
+}
+
+sec_borrow_rename_fails() {
+echo "--- session borrow, a link directory that cannot be written ---"
+
+if ! have jq; then
+    skip "session borrow, rename fails" "no jq"
+elif [ "$(id -u)" = 0 ]; then
+    skip "session borrow, rename fails" "root can write a read-only directory"
+else
+    b=$(borrow_world)
+    chmod a-w "$b/link"
+    out=$(bsess "$b" -- borrow on 2>&1 >/dev/null); rc=$?
+    chmod u+w "$b/link"
+    report 1 "$rc" "borrow on: a link directory that cannot be written exits 1"
+    report yes "$(case "$out" in "session borrow: could not repoint $b/link/cfg: "*) echo yes ;; *) echo no ;; esac)" "borrow on: ... saying which link it could not repoint"
+    report yes "$(case "$out" in *"; nothing was changed") echo yes ;; *) echo no ;; esac)" "borrow on: ... and that nothing was changed"
+    report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... and the link has not moved"
+    report "cfg home" "$(cd "$b/link" && echo *)" "borrow on: ... and no temporary link is left"
+    report "" "$(borrow_locks_left "$b")" "borrow on: ... and none of its locks is left"
+fi
+}
+
+# The move waits for every lock Claude Code takes around a credential or config
+# write of the folder being left, and refuses when one stays held; the waits are
+# the behaviour under test, about a second each at SESSION_LOCK_WAIT=1.
+sec_borrow_lock_busy() {
+echo "--- session borrow, a renewal or a write under way ---"
+
+if ! have jq; then
+    skip "session borrow, locks" "no jq"
+else
+    for held in home-cfg/.oauth_refresh.lock home-cfg.lock home-cfg/.storage-write.lock home-cfg/.claude.json.lock; do
+        b=$(borrow_world)
+        bp=$(cd -P "$b" && pwd -P)
+        mkdir "$b/$held"
+        out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow on 2>&1 >/dev/null); rc=$?
+        report "1 session borrow: a token renewal or a credential write is under way in home-cfg ($bp/$held); nothing was changed, try again in a moment" \
+            "$rc $out" "borrow on: $held held by someone else refuses, naming it"
+        report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... the link has not moved"
+        report "$b/$held" "$(borrow_locks_left "$b")" "borrow on: ... the held lock is still there and no other is left"
+    done
+fi
+}
+
+sec_borrow_lock_stale() {
+echo "--- session borrow, a lock nobody holds any more ---"
+
+if ! have jq || ! have perl; then
+    skip "session borrow, stale lock" "no jq or perl"
+else
+    b=$(borrow_world)
+    mkdir "$b/home-cfg/.oauth_refresh.lock"
+    perl -e 'my $t = time - 120; utime $t, $t, $ARGV[0] or die "$!"' "$b/home-cfg/.oauth_refresh.lock"
+    bsess "$b" SESSION_LOCK_WAIT=1 -- borrow on >/dev/null 2>&1; rc=$?
+    report 0 "$rc" "borrow on: a lock older than a minute is taken over"
+    report yes "$([ "$b/link/cfg" -ef "$b/primary-cfg" ] && echo yes || echo no)" "borrow on: ... and the link moved"
+    report "" "$(borrow_locks_left "$b")" "borrow on: ... leaving none behind"
+fi
+}
+
+sec_borrow_lock_released() {
+echo "--- session borrow, locks of its own ---"
+
+if ! have jq; then
+    skip "session borrow, locks released" "no jq"
+else
+    b=$(borrow_world)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    report "" "$(borrow_locks_left "$b")" "borrow on: no lock of either folder outlives it"
+    bsess "$b" -- borrow off >/dev/null 2>&1
+    report "" "$(borrow_locks_left "$b")" "borrow off: nor does one outlive the way back"
+fi
+}
+
+# A session parked on its limit has the waiter armed against its own login's
+# reset. Moving the session's link is the wake-up: the login that gates it is
+# another one now. Without inotifywait the waiter polls every 15 s, which is not
+# worth a case.
+sec_borrow_waiter() {
+echo "--- the rewake waiter and a borrow link ---"
+
+if ! have jq; then
+    skip "waiter: a borrow link moving wakes it" "no jq"
+elif ! have inotifywait; then
+    skip "waiter: a borrow link moving wakes it" "no inotifywait (the poll fallback would take 15s a turn)"
+else
+    # A waiter armed on the world's home login with its window 10 minutes out,
+    # returning once it is blocked on its watch. Its exit status lands in $b/rc
+    # and its wake text in $b/err.
+    arm_waiter() {  # WORLD
+        local w=$1
+        mkcache "$w" home@example.com 100 10 $(( $(date +%s) + 600 )) $(( $(date +%s) + 36000 ))
+        ( printf '%s' "$REW" | claude_bsess "$w" -- --rewake-waiter >/dev/null 2>"$w/err"; echo $? > "$w/rc" ) &
+        wpid=$!
+        wait_exists "$w/data/sessions/$UUID.rewaiter" 150
+        wait_watching "$w/data/sessions/$UUID.rewaiter"
+    }
+    # Ends a waiter that is still there, so a wake that never comes costs the
+    # case a failure and not the waiter's own minute.
+    stop_waiter() {  # WORLD
+        local wp
+        if [ ! -e "$1/rc" ]; then read -r wp _ < "$1/data/sessions/$UUID.rewaiter"; kill "$wp"; fi
+        wait "$wpid"
+    }
+
+    b=$(borrow_world)
+    arm_waiter "$b"
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    wait_exists "$b/rc" 50
+    rc=$(cat "$b/rc" 2>&1)
+    stop_waiter "$b"
+    report 2 "$rc" "waiter: a borrow link moving wakes it within 5 s"
+    report yes "$(grepq 'login switched (home@example.com → primary@example.com)' "$b/err" && echo yes || echo no)" \
+        "waiter: ... with the login-switched wake, naming both logins"
+
+    b=$(borrow_world)
+    arm_waiter "$b"
+    sleep 3
+    report yes "$([ ! -e "$b/rc" ] && [ -e "$b/data/sessions/$UUID.rewaiter" ] && echo yes || echo no)" \
+        "waiter: ... and one whose link does not move is still waiting"
+    stop_waiter "$b"
 fi
 }
 
@@ -8940,6 +9234,34 @@ else
     CWD30="$W30/work/sub" close30 "$W30" other >/dev/null; wait30 "$W30" 1
     report "compacted	-" "$(row30 "$W30")" "case 30 [folder]: a session that had moved into a subfolder is still compacted"
     report "cwd=$W30/work guard=1 entry=unset sid=unset tmux=unset/unset" "$(cat "$W30/stub/env")" "case 30 [folder]: ... from its launch folder"
+fi
+}
+
+# A session that ends away from its own folder would be compacted on the borrowed
+# login, after its window is gone, so none is started; one that ends at home on
+# a borrow link is compacted as any other. The link is the world's own config
+# dir at home, and a copy of it as the folder borrowed.
+sec_case30_borrowed() {
+if have jq && have perl; then
+    W30=$(w30 450000 0)
+    cp -a "$W30/cfg" "$W30/primary"
+    mkdir "$W30/link"
+    ln -s "$W30/cfg" "$W30/link/home"
+    ln -s "$W30/primary" "$W30/link/cfg"
+    out=$(close30 "$W30" prompt_input_exit CLAUDE_CONFIG_DIR="$W30/link/cfg" SESSION_PRIMARY_CFG="$W30/primary"); rc=$?
+    sleep 2
+    report "0 []" "$rc [$out]" "case 30 [borrowed]: the hook of a session that ends borrowed exits 0 and prints nothing"
+    report 0 "$(lines30 "$W30/$LOG30")" "case 30 [borrowed]: ... and no compaction is logged"
+    report 0 "$(pgrep -fc -- "--close-compact-wait $UUID $W30/" || true)" "case 30 [borrowed]: ... and no waiter was started"
+    report 0 "$(calls30 "$W30")" "case 30 [borrowed]: ... and claude is not run"
+
+    W30=$(w30 450000 0)
+    mkdir "$W30/link"
+    ln -s "$W30/cfg" "$W30/link/home"
+    ln -s "$W30/cfg" "$W30/link/cfg"
+    close30 "$W30" prompt_input_exit CLAUDE_CONFIG_DIR="$W30/link/cfg" SESSION_PRIMARY_CFG="$W30/primary" >/dev/null
+    wait30 "$W30" 1
+    report "compacted	-" "$(row30 "$W30")" "case 30 [borrowed]: a session that ends at home on a borrow link is compacted as any other"
 fi
 }
 
