@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-`session` is one bash CLI (`session`), its status line (`statusline.sh`), an installer (`install.sh`, `uninstall.sh`), and a plugin carrying a skill (`skills/session/SKILL.md`) and a hooks module (`hooks/register.ts`, which registers `hooks/reload-on-switch.ts`, `hooks/rate-limit-menu.ts` and `hooks/compact-before-switch.ts`, all reading the main loop's turns through `hooks/main-loop.ts`, and `hooks/autocompact-command.ts`, which reads no turns: one plugin may hook an event only once without a matcher, which is why the last two take `session.start` with `{ isInteractive: true }`). README.md is the contract for users and anything that reads the CLI's output; this file is for changing the code.
+`session` is one bash CLI (`session`), its status line (`statusline.sh`), an installer (`install.sh`, `uninstall.sh`), and a plugin carrying a skill (`skills/session/SKILL.md`) and a hooks module (`hooks/register.ts`, which registers `hooks/reload-on-switch.ts`, `hooks/rate-limit-menu.ts` and `hooks/compact-before-switch.ts`, all reading the main loop's turns through `hooks/main-loop.ts`, and `hooks/autocompact-command.ts` and `hooks/borrow-command.ts`, which read no turns: one plugin may hook an event only once without a matcher, which is why `hooks/compact-before-switch.ts` and these two take `session.start` with `{ isInteractive: true }`). README.md is the contract for users and anything that reads the CLI's output; this file is for changing the code.
 
 ## Commands
 
