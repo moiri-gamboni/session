@@ -11,9 +11,11 @@
 # Multi-account (`session account`): everything limit-related is keyed by the
 # LOGIN — the email in $CLAUDE_CONFIG_DIR/.claude.json — because rate-limit
 # windows are per-account. The cache is per-login, and per-session attribution
-# only counts sample rows tagged with the invoking login (column 21 of
-# session-log.tsv), so accounts never mix. Time tracking (`session time`) stays
-# account-agnostic: a session's wall time is real whichever login ran it.
+# credits each cost delta to the login of the sample row that carries it
+# (column 21 of session-log.tsv) and counts only the invoking login's, so
+# accounts never mix and a session that changed login is split between them.
+# Time tracking (`session time`) stays account-agnostic: a session's wall time
+# is real whichever login ran it.
 #
 # No dollar cost display: subscription plan, so the API-equivalent $ would be
 # misleading as money; it is used internally as the attribution weight.
