@@ -50,6 +50,19 @@ import type { MainLoop } from './main-loop'
 // did change, the fresh copy reads the marker at its own start. Either way each
 // switch reloads once.
 //
+// The config directory can be a link that something repoints (`session
+// borrow`), so the folder a running session spends from can change under it.
+// While it is away from the folder it started on, its connectors are still the
+// starting login's, and a reload would attach the other login's, which nobody
+// asked for: nothing is reloaded while it is away, whatever the marker does, and
+// a reload waiting for an idle moment is dropped. The marker is read through
+// the link, so a change in its mtime across a move compares two files and is no
+// switch; the move itself takes the new mtime as seen. The starting login's
+// connector calls made while away fail, and Claude Code reads that as an expired
+// MCP session until the next reload, so coming home reloads once, bare. The
+// folder is read with `realPath`, which the engine computes on every call (seen
+// on Claude Code 2.1.340); a look that fails or carries none reads as unchanged.
+//
 // Two shorter routes did not work when tested. MCP_DISCOVERY_CACHE=1 arms
 // Claude Code's own login-change watcher, but the watcher reads the identity a
 // running session keeps in memory and did not see an outside swap. Writing
@@ -76,20 +89,33 @@ export const register = (on: On, loop: MainLoop) => {
     const path = (await $.env.get('SESSION_LOGIN_SWITCH_MARKER')) || `${cfg}/${MARKER}`
     // 0 while there is no marker, so the first one ever written is a switch too.
     const mtime = () => $.fs.stat(path).then((s) => s.mtimeMs, () => 0)
+    // Where the config directory leads now; undefined where it cannot be
+    // resolved, which a poll reads as unchanged.
+    const folder = () => $.fs.stat(cfg, { resolve: true }).then((s) => s.realPath, () => undefined)
+    const home = await folder()
+    let where = home
     let seen = await mtime()
     // The reload a switch asked for and the idle main loop has not run yet:
     // its note, '' for none.
     let pending: string | undefined
     $.clock.every(POLL_MS, () => {
       void (async () => {
+        // The folder before the marker, which is read through it.
+        const here = (await folder()) ?? where
         const now = await mtime()
-        if (now !== seen) {
+        if (here !== where) {
+          where = here
           seen = now
-          // Reads the marker only after its mtime moved, and a torn or missing
-          // file costs the note, never the reload.
-          const text = await $.fs.read(path).catch(() => '')
-          const [from, to, why] = [field(text, 'from'), field(text, 'to'), field(text, 'reason')]
-          pending = from && to && why ? `login switched from ${from} to ${to} (${why})` : ''
+          pending = here === home ? '' : undefined
+        } else if (now !== seen) {
+          seen = now
+          if (here === home) {
+            // Reads the marker only after its mtime moved, and a torn or missing
+            // file costs the note, never the reload.
+            const text = await $.fs.read(path).catch(() => '')
+            const [from, to, why] = [field(text, 'from'), field(text, 'to'), field(text, 'reason')]
+            pending = from && to && why ? `login switched from ${from} to ${to} (${why})` : ''
+          }
         }
         if (pending === undefined || loop.busy || (await $.clock.now()) - loop.endedAt < SETTLE_MS) return
         const note = pending

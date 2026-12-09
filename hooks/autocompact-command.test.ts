@@ -34,9 +34,12 @@ function world(on: On) {
     w.logs.push(e.text)
     return { value: undefined }
   })
+  // The plugin's other commands register here too; only this module's are kept.
   on('command.register', ($, e) => {
     if (w.taken.includes(e.name)) throw new Error('name taken')
-    w.registered.push({ name: e.name, ...(e.immediate ? { immediate: e.immediate } : {}) })
+    if (e.name.startsWith('autocompact-')) {
+      w.registered.push({ name: e.name, ...(e.immediate ? { immediate: e.immediate } : {}) })
+    }
     return { value: { command: e.name } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin' } }))
