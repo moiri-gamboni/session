@@ -3,29 +3,33 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const CFG = '/cfg'
+const HOME_LINK = '/home'
 const MARKER = `${CFG}/.session-login-switch`
 const START = { cwd: '/w', surface: 'terminal', isInteractive: true } as const
 
 // The world beneath the module: a clock that moves only when the test moves it,
 // the environment it reads, the marker at `marker` (its mtime, undefined: no
 // marker yet; its text, undefined: unreadable), the folder the config directory
-// resolves to (`real`, undefined: it cannot be resolved), every path it stats,
-// and every command it runs as the person would type it, refused when `refuse`
-// says so.
+// resolves to (`real`, undefined: it cannot be resolved) and the one its `home`
+// sibling does (`home`, undefined: none), every path it stats, and every command
+// it runs as the person would type it, refused when `refuse` says so. Where the
+// marker is read through the config directory, `markerAt` gives its mtime for
+// each folder it can resolve to (absent there: no marker).
 function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG }, marker = MARKER, refuse = false }:
   { env?: Record<string, string>; marker?: string; refuse?: boolean } = {}) {
   const clock = mock.clock(on)
   mock.env(on, env)
-  const fs: { mtime?: number; text?: string; real?: string; asked: string[] } = { asked: [] }
+  const fs: { mtime?: number; markerAt?: Record<string, number>; text?: string; real?: string; home?: string; asked: string[] } = { asked: [] }
+  const link = (realPath: string | undefined) => realPath === undefined
+    ? { deny: 'ENOENT' as const }
+    : { value: { kind: 'dir' as const, size: 0, mtimeMs: 1, isLink: true, realPath } }
   on('fs.stat', ($, e) => {
     fs.asked.push(e.path)
-    if (e.path === CFG) {
-      return e.resolve && fs.real !== undefined
-        ? { value: { kind: 'dir', size: 0, mtimeMs: 1, isLink: true, realPath: fs.real } }
-        : { deny: 'ENOENT' }
-    }
-    return e.path === marker && fs.mtime !== undefined
-      ? { value: { kind: 'file', size: 14, mtimeMs: fs.mtime, isLink: false } }
+    if (e.path === CFG) return link(e.resolve ? fs.real : undefined)
+    if (e.path === HOME_LINK) return link(e.resolve ? fs.home : undefined)
+    const mtime = fs.markerAt && fs.real !== undefined ? fs.markerAt[fs.real] : fs.mtime
+    return e.path === marker && mtime !== undefined
+      ? { value: { kind: 'file', size: 14, mtimeMs: mtime, isLink: false } }
       : { deny: 'ENOENT' }
   })
   on('fs.read', ($, e) =>
@@ -345,4 +349,26 @@ test('a poll that cannot resolve the config directory counts it as where it was'
   w.fs.text = SWITCH
   await w.clock.advance(5_000)
   expect(w.runs).toEqual([NOTE])
+})
+
+// The module starts again on an enable, a respawn or a reload of changed code,
+// and the session may be away then: the folder it started on is the one the
+// link's `home` sibling names, not wherever the config directory leads now.
+test('a module that starts while the folder is away still knows where home is', async ($, on) => {
+  const w = world(on)
+  w.fs.real = AWAY
+  w.fs.home = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  await w.clock.advance(10_000)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(10_000)
+  expect(w.runs).toEqual([])
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  w.fs.mtime = 3000
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins', NOTE])
 })

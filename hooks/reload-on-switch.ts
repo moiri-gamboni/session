@@ -89,11 +89,13 @@ export const register = (on: On, loop: MainLoop) => {
     const path = (await $.env.get('SESSION_LOGIN_SWITCH_MARKER')) || `${cfg}/${MARKER}`
     // 0 while there is no marker, so the first one ever written is a switch too.
     const mtime = () => $.fs.stat(path).then((s) => s.mtimeMs, () => 0)
-    // Where the config directory leads now; undefined where it cannot be
-    // resolved, which a poll reads as unchanged.
-    const folder = () => $.fs.stat(cfg, { resolve: true }).then((s) => s.realPath, () => undefined)
-    const home = await folder()
-    let where = home
+    // Where a path leads now; undefined where it cannot be resolved, which a
+    // poll reads as unchanged.
+    const folder = (p: string) => $.fs.stat(p, { resolve: true }).then((s) => s.realPath, () => undefined)
+    let where = await folder(cfg)
+    // The folder the session started on: the borrow link's `home` sibling when
+    // there is one, since this module may start while the session is away.
+    const home = (cfg.endsWith('/cfg') ? await folder(`${cfg.slice(0, -3)}home`) : undefined) ?? where
     let seen = await mtime()
     // The reload a switch asked for and the idle main loop has not run yet:
     // its note, '' for none.
@@ -101,7 +103,7 @@ export const register = (on: On, loop: MainLoop) => {
     $.clock.every(POLL_MS, () => {
       void (async () => {
         // The folder before the marker, which is read through it.
-        const here = (await folder()) ?? where
+        const here = (await folder(cfg)) ?? where
         const now = await mtime()
         if (here !== where) {
           where = here
