@@ -3636,8 +3636,13 @@ cdw()  { (( w_stale )) && { printf 'already reset — next reset in ~%s · stale
 ws5=$(( fivereset - FIVE_WINDOW )); wsw=$(( weekreset - WEEK_WINDOW ))
 
 # emit one "sid<TAB>in-window-5h$<TAB>in-window-wk$<TAB>last-sample-ts" per session, 5h$ desc
-# Only rows tagged with the invoking login count (col 21): another account's
-# sessions burn a different cap, so mixing them would corrupt both shares.
+# Only cost deltas carried by a row tagged with the invoking login count (col
+# 21): another account's sessions burn a different cap, so mixing them would
+# corrupt both shares. Rows of every login are matched into their session's
+# streams first, so a session that spent on two logins (a borrow, a `session
+# account use` swap) has each stretch credited to the login of the row that
+# carries it. Matching only the invoking login's rows would fold the other
+# login's stretch into the next row of the first.
 # One session id can carry more than one PROCESS — a `--resume` started beside a
 # live original, each with its own cumulative cost, and both log every render
 # (the .cost dedup sidecar is per sid, so each sees the other's value as a
@@ -3666,7 +3671,7 @@ ws5=$(( fivereset - FIVE_WINDOW )); wsw=$(( weekreset - WEEK_WINDOW ))
 est_sessions() {
   [ -s "$slog" ] || return 1
   LC_ALL=C sort -t$'\t' -k1,1n "$slog" | LC_ALL=C awk -F'\t' -v ws5="$ws5" -v wsw="$wsw" -v acct="$acct" '
-    $2 != "" && $21 == acct {
+    $2 != "" {
       ts=$1+0; sid=$2; c=$3+0; dur=$8+0; d=0
       best=0; bc=-1; bd=-1
       for (i=1; i<=n[sid]; i++) {
@@ -3678,6 +3683,7 @@ est_sessions() {
       if (best) { k=sid SUBSEP best; d=c-sc[k]; if (d<0) d=0 }
       else { n[sid]++; k=sid SUBSEP n[sid] }
       sc[k]=c; sd[k]=dur
+      if ($21 != acct) next
       if (ts>=ws5) d5[sid]+=d
       if (ts>=wsw) dw[sid]+=d
       seen[sid]=1; lts[sid]=ts
