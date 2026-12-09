@@ -8,15 +8,22 @@ const START = { cwd: '/w', surface: 'terminal', isInteractive: true } as const
 
 // The world beneath the module: a clock that moves only when the test moves it,
 // the environment it reads, the marker at `marker` (its mtime, undefined: no
-// marker yet; its text, undefined: unreadable), every path it stats, and every
-// command it runs as the person would type it, refused when `refuse` says so.
+// marker yet; its text, undefined: unreadable), the folder the config directory
+// resolves to (`real`, undefined: it cannot be resolved), every path it stats,
+// and every command it runs as the person would type it, refused when `refuse`
+// says so.
 function world(on: On, { env = { CLAUDE_CONFIG_DIR: CFG }, marker = MARKER, refuse = false }:
   { env?: Record<string, string>; marker?: string; refuse?: boolean } = {}) {
   const clock = mock.clock(on)
   mock.env(on, env)
-  const fs: { mtime?: number; text?: string; asked: string[] } = { asked: [] }
+  const fs: { mtime?: number; text?: string; real?: string; asked: string[] } = { asked: [] }
   on('fs.stat', ($, e) => {
     fs.asked.push(e.path)
+    if (e.path === CFG) {
+      return e.resolve && fs.real !== undefined
+        ? { value: { kind: 'dir', size: 0, mtimeMs: 1, isLink: true, realPath: fs.real } }
+        : { deny: 'ENOENT' }
+    }
     return e.path === marker && fs.mtime !== undefined
       ? { value: { kind: 'file', size: 14, mtimeMs: fs.mtime, isLink: false } }
       : { deny: 'ENOENT' }
@@ -224,4 +231,118 @@ test('two switches during one turn reload once, with the later note', async ($, 
   await end($)
   await w.clock.advance(5_000)
   expect(w.runs).toEqual(['reload-plugins login switched from b@example.com to c@example.com (session account use)'])
+})
+
+// A session's config directory can be a link that something repoints (`session
+// borrow`): the folder it resolves to is where the session spends from, and its
+// connectors belong to the login live when it started. Nothing is reloaded while
+// it is elsewhere, and one bare reload brings the connectors back once it is
+// home again.
+const HOME = '/home-cfg'
+const AWAY = '/primary-cfg'
+
+test('a switch while the folder stays the same reloads as before', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual([NOTE])
+})
+
+test('no reload while the folder is away, whatever the marker does', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(10_000)
+  w.fs.mtime = 3000
+  await w.clock.advance(10_000)
+  expect(w.runs).toEqual([])
+})
+
+test('one bare reload on coming home, and a marker that changed while away is not replayed', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(10_000)
+  expect(w.runs).toEqual([])
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+test('a switch after coming home reloads again, with its note', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins', NOTE])
+})
+
+test('a coming home seen during a turn reloads when the turn ends', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  await begin($)
+  w.fs.real = AWAY
+  await w.clock.advance(5_000)
+  w.fs.real = HOME
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual([])
+  await end($)
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+test('a reload waiting for the turn to end is dropped when the folder moves away', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  await begin($)
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(5_000)
+  w.fs.real = AWAY
+  await w.clock.advance(5_000)
+  await end($)
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual([])
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+test('a poll that cannot resolve the config directory counts it as where it was', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.mtime = 1000
+  await $.session.start(START)
+  w.fs.real = undefined
+  w.fs.mtime = 2000
+  w.fs.text = SWITCH
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual([NOTE])
 })
