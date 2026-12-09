@@ -347,8 +347,22 @@ _five_seg=$(_seg 5h "$_d_f5" "$_d_fr" 0)
 _week_seg=$(_seg wk "$_d_w7" "$_d_wr" 604800)
 # Tag the line with the account-dir name when running under a non-primary
 # login, so mixed-account windows are distinguishable at a glance.
+#
+# A session on a borrow link always has a config dir named `cfg`, which would tag
+# every one of them alike, so the tag names the folders instead: the home folder
+# while it spends there, `home→current` while it has moved.
 _atag=""
-session_nondefault_cfg && _atag=" · ${_cfg##*/}"
+if _bdir=$(session_borrow_dir); then
+  _bhome=$(realpath_of "$_bdir/home")
+  if [ "$_bdir/cfg" -ef "$_bdir/home" ]; then
+    session_nondefault_cfg && _atag=" · ${_bhome##*/}"
+  else
+    _bnow=$(realpath_of "$_bdir/cfg")
+    _atag=" · ${_bhome##*/}→${_bnow##*/}"
+  fi
+else
+  session_nondefault_cfg && _atag=" · ${_cfg##*/}"
+fi
 
 # --- Task segment ------------------------------------------------------------
 # The tasksync task this session is on, its title anchored as an OSC 8

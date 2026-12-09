@@ -847,6 +847,29 @@ notag_line=$(render "$P20b" SESSION_DATA_DIR="$D26" SESSION_PRIMARY_CFG="$CFG")
 report no "$(yesno endswith "$notag_line" " · ${CFG##*/}")" \
     "tag: the primary config dir renders no tag"
 report yes "$(yesno grep -q "$MARK" <<<"$notag_line")" "tag: the untagged line is still a status line"
+
+# A session launched through a borrow link (cfg beside home, both symbolic
+# links) names its config dir `cfg` whichever folder it spends from, so the
+# link's own name would tag every such session alike: the tag names the folders.
+cp -a "$CFG" "$TMP/tag-home"
+cp -a "$CFG" "$TMP/tag-primary"
+mkdir "$TMP/tag-link"
+ln -s "$TMP/tag-home" "$TMP/tag-link/home"
+ln -s "$TMP/tag-home" "$TMP/tag-link/cfg"
+Dlink="$TMP/data-tag-link"
+link_line=$(render "$P20b" SESSION_DATA_DIR="$Dlink" CLAUDE_CONFIG_DIR="$TMP/tag-link/cfg" SESSION_PRIMARY_CFG="$TMP/tag-primary")
+report yes "$(yesno endswith "$link_line" " · tag-home")" \
+    "tag: a borrow link at home is tagged with its home folder's name"
+ln -sfn "$TMP/tag-primary" "$TMP/tag-link/cfg"
+moved_line=$(render "$P20b" SESSION_DATA_DIR="$Dlink" CLAUDE_CONFIG_DIR="$TMP/tag-link/cfg" SESSION_PRIMARY_CFG="$TMP/tag-primary")
+report yes "$(yesno endswith "$moved_line" " · tag-home→tag-primary")" \
+    "tag: a borrowed session shows home→current"
+
+# A symbolic link that is not a borrow link keeps today's tag.
+ln -s "$TMP/tag-home" "$TMP/tag-plain"
+plain_line=$(render "$P20b" SESSION_DATA_DIR="$Dlink" CLAUDE_CONFIG_DIR="$TMP/tag-plain" SESSION_PRIMARY_CFG="$TMP/tag-primary")
+report yes "$(yesno endswith "$plain_line" " · tag-plain")" \
+    "tag: a plain symlinked config dir is tagged as before"
 }
 
 sec_hold() {
