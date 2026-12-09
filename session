@@ -386,6 +386,7 @@ if [ "$rewake_entry" = 1 ]; then
 fi
 
 . "$SESSION_HOME/lib/account.sh" || { echo "session: cannot read $SESSION_HOME/lib/account.sh" >&2; exit 1; }
+. "$SESSION_HOME/lib/borrow.sh" || { echo "session: cannot read $SESSION_HOME/lib/borrow.sh" >&2; exit 1; }
 
 # cache resolution is deferred until after arg parsing: it depends on the login
 # (a jq read of .claude.json) which the hot plumbing paths (--focus-mark,
@@ -1887,6 +1888,7 @@ EOF
   esac
 }
 [ "${1:-}" = account ] && { shift; acct_main "$@"; exit $?; }
+[ "${1:-}" = borrow ] && { shift; borrow_main "$@"; exit $?; }
 [ "${1:-}" = --switch-soon ] && { shift; acct_switch_soon "$@"; exit $?; }
 
 # -- Wiring check (`session doctor`) ------------------------------------------
@@ -2813,6 +2815,11 @@ Accounts (several subscription logins, one config dir; `session account -h`):
                                    two days and six hours ahead (run it from cron)
   Adding a login = run /login in a session; it is vaulted automatically, and the
   login it replaces is kept, so switching back never needs re-authenticating.
+
+Borrowing the primary folder's login, for one session:
+  session borrow on|off            move this session onto the primary config
+                                   folder's login, or back (README: Borrowing the
+                                   primary folder's login)
 
 Limits & pacing:
   session --compact                one frugal line: date/time + 5h & wk %s; exit 0

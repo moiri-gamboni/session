@@ -1,0 +1,110 @@
+# shellcheck shell=bash
+# `session borrow on|off`: move one running session onto the primary config
+# folder's login, or back to the folder it started on.
+#
+# SOURCED by `session` after lib/account.sh, whose acct_token_ok and
+# acct_signin_ended the credential test below uses, and dispatched from the
+# `account` line, after those are defined.
+#
+# What makes the move possible is a borrow link: Claude Code is launched with
+# CLAUDE_CONFIG_DIR naming <D>/cfg, a symbolic link, beside <D>/home, a second
+# symbolic link to the folder the session started on that never moves. Claude
+# Code reads its credentials, identity and settings through the path it was
+# given and never resolves it, so repointing <D>/cfg with one rename moves the
+# next request, the limits it reports and the status line onto the other folder
+# without a restart (session_borrow_dir, lib/common.sh, recognises the layout).
+#
+# Whatever launches Claude Code makes the link; this verb neither creates one
+# nor removes one. A link removed under a live process makes Claude Code
+# re-create the path as a real directory with no login, and a session that was
+# not launched through a link has nothing to repoint, so the verb refuses it
+# and says what to do.
+#
+# The state a session keeps in its config folder (its transcripts, the shell
+# snapshots it restores, its tasks) has to be the same directory from both
+# folders, or the session would find itself without its own history after the
+# move: BORROW_SHARED names the entries, and `on` refuses while any of them
+# differs. `off` is not tested the same way: the way home is the one move that
+# must always work.
+#
+# Exit status: 0 moved or already there, 1 refused with nothing changed, 2 usage.
+
+BORROW_SHARED="projects sessions plugins shell-snapshots session-env file-history paste-cache tasks plans .session-compact-off"
+
+# Prints the folder's name as the status line tag shows it.
+borrow_name() {  # PATH
+  local r
+  r=$(realpath_of "$1")
+  printf '%s\n' "${r##*/}"
+}
+
+# What a session started without a borrow link is told: an editor extension's
+# sessions never have one, and nor does one opened before its launcher made them.
+borrow_no_link() {
+  echo "session borrow: this session was not started through a borrow link, so its login cannot move. Close it and resume it from a launcher that makes one (README, \"Borrowing the primary folder's login\"); a session started by an editor extension cannot borrow" >&2
+}
+
+# Repoints D/cfg with one rename, so a reader never finds it missing: the new
+# link is made beside it and moved over it. perl, because BSD mv has no -T.
+borrow_repoint() {  # D TARGET
+  local d="$1" tmp err
+  tmp="$d/cfg.borrow.$$"
+  err=$({ ln -s "$2" "$tmp" && perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$d/cfg"; } 2>&1) && return 0
+  rm -f "$tmp"
+  echo "session borrow: could not repoint $d/cfg: $err; nothing was changed" >&2
+  return 1
+}
+
+borrow_on() {
+  local d e missing=""
+  if ! d=$(session_borrow_dir); then
+    if [ "$SESSION_CFG" -ef "$SESSION_PRIMARY_CFG" ]; then
+      echo "session borrow: this session is already on the primary config folder's login: nothing to borrow" >&2
+    else
+      borrow_no_link
+    fi
+    return 1
+  fi
+  if [ "$d/cfg" -ef "$SESSION_PRIMARY_CFG" ]; then
+    echo "session: already spending from the primary config folder's login ($(borrow_name "$SESSION_PRIMARY_CFG"))"
+    return 0
+  fi
+  if ! { acct_token_ok "$SESSION_PRIMARY_CFG/.credentials.json" && ! acct_signin_ended "$SESSION_PRIMARY_CFG/.credentials.json"; }; then
+    echo "session borrow: the primary config folder has no usable file login (signed out, ended, or kept in a keychain): nothing was changed" >&2
+    return 1
+  fi
+  for e in $BORROW_SHARED; do
+    [ "$d/home/$e" -ef "$SESSION_PRIMARY_CFG/$e" ] || missing="$missing $e"
+  done
+  if [ -n "$missing" ]; then
+    echo "session borrow: the two config folders do not share:$missing. A session moved now would leave that state behind; nothing was changed (README, \"Borrowing the primary folder's login\")" >&2
+    return 1
+  fi
+  borrow_repoint "$d" "$SESSION_PRIMARY_CFG" || return 1
+  echo "session: this session now spends from the primary config folder's login ($(borrow_name "$SESSION_PRIMARY_CFG")). Limits, /status, /login, /logout and session account act there, and the conversation is sent under that login's organisation. Its claude.ai connectors are left as they are (no reload). /return-login brings it back."
+}
+
+borrow_off() {
+  local d
+  if ! d=$(session_borrow_dir); then
+    borrow_no_link
+    return 1
+  fi
+  if [ "$d/cfg" -ef "$d/home" ]; then
+    echo "session: not borrowing: this session spends from its own login ($(borrow_name "$d/home"))"
+    return 0
+  fi
+  borrow_repoint "$d" "$(readlink "$d/home")" || return 1
+  echo "session: this session spends from its own login again ($(borrow_name "$d/home"))."
+}
+
+borrow_main() {
+  if [ $# -eq 1 ]; then
+    case "$1" in
+      on)  borrow_on; return $? ;;
+      off) borrow_off; return $? ;;
+    esac
+  fi
+  echo "usage: session borrow on|off" >&2
+  return 2
+}
