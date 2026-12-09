@@ -57,11 +57,16 @@ import type { MainLoop } from './main-loop'
 // asked for: nothing is reloaded while it is away, whatever the marker does, and
 // a reload waiting for an idle moment is dropped. The marker is read through
 // the link, so a change in its mtime across a move compares two files and is no
-// switch; the move itself takes the new mtime as seen. The starting login's
-// connector calls made while away fail, and Claude Code reads that as an expired
-// MCP session until the next reload, so coming home reloads once, bare. The
-// folder is read with `realPath`, which the engine computes on every call (seen
-// on Claude Code 2.1.340); a look that fails or carries none reads as unchanged.
+// switch; the move itself takes the new mtime as seen. Coming home reloads
+// once, bare, so the session is on its own login's connector list again
+// whatever was reloaded while it was away. Connector calls failing while away
+// was not seen: on real logins a home-login connector in a session that was not
+// reloaded answered before the move, long after it and after coming back; which
+// account it acts as while away was not observed. The starting folder is read
+// from the link's `home` sibling, so a copy of this module that starts while
+// the session is away still knows it. A folder is read with `realPath`, which
+// the engine computes on every call (seen on Claude Code 2.1.340); a look that
+// fails or carries none reads as unchanged.
 //
 // Two shorter routes did not work when tested. MCP_DISCOVERY_CACHE=1 arms
 // Claude Code's own login-change watcher, but the watcher reads the identity a
