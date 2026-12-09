@@ -39,6 +39,10 @@
 #                     running sessions included. Add a login by running /login;
 #                     the statusline vaults it, and the one it replaces, so
 #                     switching back never re-authenticates.
+#   session borrow on|off  move this session alone onto the primary config
+#                     folder's login, or back, by repointing its borrow link
+#                     (lib/borrow.sh): the next request spends from the other
+#                     login, with no restart.
 #   session usage [ID] [--json]  one session's tracked in-window burn ($, counted
 #                     from the statusline's per-session cost samples) and its
 #                     estimated share of the 5h/weekly limits. ID defaults to
