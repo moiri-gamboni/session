@@ -249,7 +249,7 @@ fi
 #   21 account                                   (login email; attribution credits
 #     each cost delta to the login of the row that carries it, so it never mixes
 #     accounts — windows are per-login)
-# Only columns 1-8 are read by the attribution estimator (8 separates two
+# Only columns 1-8 and 21 are read by the attribution estimator (8 separates two
 # processes rendering under one sid, so deltas stay within a process); the rest are logged
 # so the history exists when a view wants them (`session time` v1, cache-
 # efficiency, context-growth, per-turn cost). Static payload fields (version,
