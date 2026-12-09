@@ -2797,6 +2797,56 @@ else
 fi
 }
 
+# A session parked on its limit has the waiter armed against its own login's
+# reset. Moving the session's link is the wake-up: the login that gates it is
+# another one now. Without inotifywait the waiter polls every 15 s, which is not
+# worth a case.
+sec_borrow_waiter() {
+echo "--- the rewake waiter and a borrow link ---"
+
+if ! have jq; then
+    skip "waiter: a borrow link moving wakes it" "no jq"
+elif ! have inotifywait; then
+    skip "waiter: a borrow link moving wakes it" "no inotifywait (the poll fallback would take 15s a turn)"
+else
+    # A waiter armed on the world's home login with its window 10 minutes out,
+    # returning once it is blocked on its watch. Its exit status lands in $b/rc
+    # and its wake text in $b/err.
+    arm_waiter() {  # WORLD
+        local w=$1
+        mkcache "$w" home@example.com 100 10 $(( $(date +%s) + 600 )) $(( $(date +%s) + 36000 ))
+        ( printf '%s' "$REW" | claude_bsess "$w" -- --rewake-waiter >/dev/null 2>"$w/err"; echo $? > "$w/rc" ) &
+        wpid=$!
+        wait_exists "$w/data/sessions/$UUID.rewaiter" 150
+        wait_watching "$w/data/sessions/$UUID.rewaiter"
+    }
+    # Ends a waiter that is still there, so a wake that never comes costs the
+    # case a failure and not the waiter's own minute.
+    stop_waiter() {  # WORLD
+        local wp
+        if [ ! -e "$1/rc" ]; then read -r wp _ < "$1/data/sessions/$UUID.rewaiter"; kill "$wp"; fi
+        wait "$wpid"
+    }
+
+    b=$(borrow_world)
+    arm_waiter "$b"
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    wait_exists "$b/rc" 50
+    rc=$(cat "$b/rc" 2>&1)
+    stop_waiter "$b"
+    report 2 "$rc" "waiter: a borrow link moving wakes it within 5 s"
+    report yes "$(grepq 'login switched (home@example.com → primary@example.com)' "$b/err" && echo yes || echo no)" \
+        "waiter: ... with the login-switched wake, naming both logins"
+
+    b=$(borrow_world)
+    arm_waiter "$b"
+    sleep 3
+    report yes "$([ ! -e "$b/rc" ] && [ -e "$b/data/sessions/$UUID.rewaiter" ] && echo yes || echo no)" \
+        "waiter: ... and one whose link does not move is still waiting"
+    stop_waiter "$b"
+fi
+}
+
 sec_case18() {
 echo "--- case 18: the promoted title is bounded ---"
 

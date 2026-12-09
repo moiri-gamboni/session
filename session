@@ -3896,10 +3896,17 @@ if [ "$mode" = wait ] || [ "$mode" = rewake ]; then
   # switch's second file land before the compare. Fallback without inotifywait:
   # plain 15s polling (callers still cap chunks at 300s as a missed-event
   # backstop, which was the only cadence before the watch existed).
+  # A session on a borrow link (session_borrow_dir) is also watched in the link's
+  # own directory: repointing <D>/cfg renames a new link over it, a moved_to of
+  # `cfg` in D, and the watch on the config dir is on the folder the link named
+  # when it was installed, which sees nothing of the move. The fallback poll
+  # covers a machine without inotifywait, as for any other login change.
   flip_wait() {
     if command -v inotifywait >/dev/null 2>&1; then
+      local bdir inc='\.(claude|credentials)\.json$' watch=("$cfg")
+      if bdir=$(session_borrow_dir); then inc="$inc|/cfg\$"; watch=("$cfg" "$bdir"); fi
       inotifywait -qq -t "$1" -e moved_to -e close_write \
-        --include '\.(claude|credentials)\.json$' "$cfg" 2>/dev/null || true
+        --include "$inc" "${watch[@]}" 2>/dev/null || true
       sleep 1
     else
       local t=$1; (( t > 15 )) && t=15
