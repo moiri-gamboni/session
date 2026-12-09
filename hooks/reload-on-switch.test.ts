@@ -372,3 +372,35 @@ test('a module that starts while the folder is away still knows where home is', 
   await w.clock.advance(5_000)
   expect(w.runs).toEqual(['reload-plugins', NOTE])
 })
+
+// Read through the link, each folder has its own marker, so coming home can
+// show an mtime unlike the one seen away. That is two files, not a switch.
+test('a different marker at the other folder is no switch when the session returns', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.markerAt = { [HOME]: 1000, [AWAY]: 500 }
+  w.fs.text = SWITCH
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
+
+test('nor is the absence of a marker at the other folder', async ($, on) => {
+  const w = world(on)
+  w.fs.real = HOME
+  w.fs.markerAt = { [HOME]: 1000 }
+  w.fs.text = SWITCH
+  await $.session.start(START)
+  w.fs.real = AWAY
+  await w.clock.advance(10_000)
+  w.fs.real = HOME
+  await w.clock.advance(5_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+  await w.clock.advance(60_000)
+  expect(w.runs).toEqual(['reload-plugins'])
+})
