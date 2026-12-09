@@ -9201,6 +9201,34 @@ else
 fi
 }
 
+# A session that ends away from its own folder would be compacted on the borrowed
+# login, after its window is gone, so none is started; one that ends at home on
+# a borrow link is compacted as any other. The link is the world's own config
+# dir at home, and a copy of it as the folder borrowed.
+sec_case30_borrowed() {
+if have jq && have perl; then
+    W30=$(w30 450000 0)
+    cp -a "$W30/cfg" "$W30/primary"
+    mkdir "$W30/link"
+    ln -s "$W30/cfg" "$W30/link/home"
+    ln -s "$W30/primary" "$W30/link/cfg"
+    out=$(close30 "$W30" prompt_input_exit CLAUDE_CONFIG_DIR="$W30/link/cfg" SESSION_PRIMARY_CFG="$W30/primary"); rc=$?
+    sleep 2
+    report "0 []" "$rc [$out]" "case 30 [borrowed]: the hook of a session that ends borrowed exits 0 and prints nothing"
+    report 0 "$(lines30 "$W30/$LOG30")" "case 30 [borrowed]: ... and no compaction is logged"
+    report 0 "$(pgrep -fc -- "--close-compact-wait $UUID $W30/" || true)" "case 30 [borrowed]: ... and no waiter was started"
+    report 0 "$(calls30 "$W30")" "case 30 [borrowed]: ... and claude is not run"
+
+    W30=$(w30 450000 0)
+    mkdir "$W30/link"
+    ln -s "$W30/cfg" "$W30/link/home"
+    ln -s "$W30/cfg" "$W30/link/cfg"
+    close30 "$W30" prompt_input_exit CLAUDE_CONFIG_DIR="$W30/link/cfg" SESSION_PRIMARY_CFG="$W30/primary" >/dev/null
+    wait30 "$W30" 1
+    report "compacted	-" "$(row30 "$W30")" "case 30 [borrowed]: a session that ends at home on a borrow link is compacted as any other"
+fi
+}
+
 sec_case30_timing() {
 if have jq && have perl; then
     # ── when it starts is set by the last request, not by the close ───────────
