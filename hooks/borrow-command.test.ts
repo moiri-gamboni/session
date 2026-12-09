@@ -51,6 +51,12 @@ function world(on: On) {
   return w
 }
 
+// Claude Code puts the plugin's name and a colon before a command's text, and
+// the verb's own lines, worded for a terminal, begin with the same word: shown
+// as they are they read "session: session: this session ...". Only the start of
+// the text loses it.
+const shown = { on: ON.replace('session: ', ''), off: OFF.replace('session: ', ''), noLink: NO_LINK.replace('session borrow: ', '') }
+
 // A command as the person types it at the prompt.
 const typed = (command: string) =>
   ({ command, args: '', origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } })
@@ -71,7 +77,7 @@ test('/borrow-login runs the verb for the environment the session has and shows 
   await $.session.start(START)
   const ran = await $.command.run(typed('borrow-login'))
   expect(w.runs).toEqual([{ argv: ['bash', '/plugin/session', 'borrow', 'on'], timeoutMs: 60_000 }])
-  expect(ran.text).toBe(ON)
+  expect(ran.text).toBe(shown.on)
   expect(ran.isTextDisplayOnly).toBe(true)
   expect(ran.context).toBeUndefined()
 })
@@ -82,7 +88,7 @@ test('/return-login runs it with off', async ($, on) => {
   await $.session.start(START)
   const ran = await $.command.run(typed('return-login'))
   expect(w.runs).toEqual([{ argv: ['bash', '/plugin/session', 'borrow', 'off'], timeoutMs: 60_000 }])
-  expect(ran.text).toBe(OFF)
+  expect(ran.text).toBe(shown.off)
 })
 
 test('a refusal shows the verb\'s words and nothing added', async ($, on) => {
@@ -90,7 +96,7 @@ test('a refusal shows the verb\'s words and nothing added', async ($, on) => {
   Object.assign(w, { exit: 1, stdout: '', stderr: NO_LINK + '\n' })
   await $.session.start(START)
   const ran = await $.command.run(typed('borrow-login'))
-  expect(ran.text).toBe(NO_LINK)
+  expect(ran.text).toBe(shown.noLink)
   expect(ran.isTextDisplayOnly).toBe(true)
 })
 
@@ -99,7 +105,7 @@ test('what the verb wrote to both streams is shown, standard output first', asyn
   w.stderr = 'session borrow: warning: something\n'
   await $.session.start(START)
   const ran = await $.command.run(typed('borrow-login'))
-  expect(ran.text).toBe(`${ON}\nsession borrow: warning: something`)
+  expect(ran.text).toBe(`${shown.on}\nsession borrow: warning: something`)
 })
 
 test('a run that prints nothing says where to look', async ($, on) => {

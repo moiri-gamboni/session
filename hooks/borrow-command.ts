@@ -44,7 +44,9 @@ export const register = (on: On) => {
 
   // The verb words its own refusals; a run that said nothing, or could not be
   // started, points at the status line, whose tag shows which login the session
-  // spends from whether or not the move happened.
+  // spends from whether or not the move happened. Claude Code puts the plugin's
+  // name and a colon before a command's text, and the verb's lines, worded for a
+  // terminal, begin with the same word, so the start of the text drops it.
   on('command.run', { command: ['borrow-login', 'return-login'] }, async ($, e) => {
     const word = e.command === 'borrow-login' ? 'on' : 'off'
     const cli = `session borrow ${word}`
@@ -53,7 +55,7 @@ export const register = (on: On) => {
       const { CLAUDE_PLUGIN_ROOT: root } = await $.process.hookEnv()
       const { exitCode, stdout, stderr } = await $.process.run(
         ['bash', `${root}/session`, 'borrow', word], { timeoutMs: 60_000 })
-      const said = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n')
+      const said = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n').replace(/^session( borrow)?: /, '')
       return { text: said || `${cli} printed nothing (exit ${exitCode}): ${check}`, isTextDisplayOnly: true } as const
     } catch (err) {
       return { text: `${cli} could not run (${String(err)}): ${check}`, isTextDisplayOnly: true } as const
