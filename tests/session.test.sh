@@ -2745,6 +2745,21 @@ else
 fi
 }
 
+# The temporary link is named for the verb's pid. One left under that name that
+# points at a directory must make the new link fail, not land inside that
+# directory and let the rename move the leftover over cfg. The leftover is
+# planted from inside the shell that calls the function, which knows the pid.
+sec_borrow_leftover_link() {
+echo "--- session borrow, a leftover temporary link ---"
+
+b=$(borrow_world); mkdir "$b/decoy"
+out=$(bash -c '. "$1"; ln -s "$2" "$3/cfg.borrow.$$"; borrow_repoint "$3" "$4"' _ "$SDIR/lib/borrow.sh" "$b/decoy" "$b/link" "$b/primary-cfg" 2>&1); rc=$?
+report 1 "$rc" "borrow repoint: a leftover link to a directory under its temporary name fails it"
+report yes "$(case "$out" in "session borrow: could not repoint $b/link/cfg: "*"; nothing was changed") echo yes ;; *) echo no ;; esac)" "borrow repoint: ... saying so"
+report "" "$(ls -A "$b/decoy")" "borrow repoint: ... and nothing was made inside that directory"
+report "$b/home-cfg cfg home" "$(readlink "$b/link/cfg") $(cd "$b/link" && echo *)" "borrow repoint: ... the link has not moved and the leftover is cleared"
+}
+
 # The move waits for every lock Claude Code takes around a credential or config
 # write of the folder being left, and refuses when one stays held; the waits are
 # the behaviour under test, about a second each at SESSION_LOCK_WAIT=1.
@@ -2764,6 +2779,79 @@ else
         report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... the link has not moved"
         report "$b/$held" "$(borrow_locks_left "$b")" "borrow on: ... the held lock is still there and no other is left"
     done
+fi
+}
+
+# Going home waits on the folder being left, which is the primary one by then.
+sec_borrow_lock_busy_off() {
+echo "--- session borrow off, a renewal or a write under way in the folder being left ---"
+
+if ! have jq; then
+    skip "session borrow off, lock held" "no jq"
+else
+    b=$(borrow_world)
+    bp=$(cd -P "$b" && pwd -P)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    mkdir "$b/primary-cfg/.oauth_refresh.lock"
+    out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow off 2>&1 >/dev/null); rc=$?
+    report "1 session borrow: a token renewal or a credential write is under way in primary-cfg ($bp/primary-cfg/.oauth_refresh.lock); nothing was changed, try again in a moment" \
+        "$rc $out" "borrow off: a lock held in the folder being left refuses, naming it"
+    report "$b/primary-cfg" "$(readlink "$b/link/cfg")" "borrow off: ... the link has not moved"
+    report "$b/primary-cfg/.oauth_refresh.lock" "$(borrow_locks_left "$b")" "borrow off: ... the held lock is still there and no other is left"
+fi
+}
+
+# What the move does to the link and when: one rename of a new link over cfg,
+# so that no reader finds cfg missing (a delete and a create of cfg in its
+# directory would be that), and under the four locks of the folder being left,
+# still held when the rename runs. The first is read off an inotifywait on the
+# link's directory around the move there and back, the second off a perl that
+# notes which lock directories exist when the rename is asked of it.
+sec_borrow_one_rename() {
+echo "--- session borrow, one rename under its locks ---"
+
+if ! have jq || ! have perl; then
+    skip "session borrow, one rename" "no jq or perl"
+elif ! have inotifywait; then
+    skip "session borrow, one rename" "no inotifywait"
+else
+    b=$(borrow_world)
+    mkdir "$b/shim"
+    cat > "$b/shim/perl" <<SHIM
+#!/bin/sh
+case "\$*" in *rename*)
+    for l in home-cfg/.oauth_refresh.lock home-cfg.lock home-cfg/.storage-write.lock home-cfg/.claude.json.lock \\
+             primary-cfg/.oauth_refresh.lock primary-cfg.lock primary-cfg/.storage-write.lock primary-cfg/.claude.json.lock; do
+        [ -d "$b/\$l" ] && echo "\$l" >> "$b/held-at-rename"
+    done
+    echo -- >> "$b/held-at-rename" ;;
+esac
+exec "$(command -v perl)" "\$@"
+SHIM
+    chmod +x "$b/shim/perl"
+
+    inotifywait -m --format '%e %f' -e create -e delete -e moved_from -e moved_to "$b/link" > "$b/events" 2> "$b/events.err" &
+    ipid=$!
+    n=0; while ! grepq 'Watches established' "$b/events.err" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    bsess "$b" PATH="$b/shim:$PATH" -- borrow on >/dev/null 2>&1
+    bsess "$b" PATH="$b/shim:$PATH" -- borrow off >/dev/null 2>&1
+    : > "$b/link/done"
+    n=0; while ! grepq '^CREATE done$' "$b/events" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill "$ipid"; wait "$ipid"
+
+    report "MOVED_TO MOVED_TO" "$(awk '$2 == "cfg" { printf "%s%s", sep, $1; sep = " " }' "$b/events")" \
+        "borrow on and off: the only event on cfg is a new link moved over it, once for each"
+    report "home-cfg/.oauth_refresh.lock
+home-cfg.lock
+home-cfg/.storage-write.lock
+home-cfg/.claude.json.lock
+--
+primary-cfg/.oauth_refresh.lock
+primary-cfg.lock
+primary-cfg/.storage-write.lock
+primary-cfg/.claude.json.lock
+--" "$(cat "$b/held-at-rename")" \
+        "borrow on and off: all four locks of the folder being left are held when the rename runs"
 fi
 }
 
@@ -2794,6 +2882,25 @@ else
     report "" "$(borrow_locks_left "$b")" "borrow on: no lock of either folder outlives it"
     bsess "$b" -- borrow off >/dev/null 2>&1
     report "" "$(borrow_locks_left "$b")" "borrow off: nor does one outlive the way back"
+fi
+}
+
+# Where no lock can be made, nothing can be in flight: the way home is not
+# refused for a folder that has gone away.
+sec_borrow_off_folder_gone() {
+echo "--- session borrow off, the folder being left is gone ---"
+
+if ! have jq; then
+    skip "session borrow off, folder gone" "no jq"
+else
+    b=$(borrow_world)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    mv "$b/primary-cfg" "$b/primary-moved"
+    out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow off 2>&1); rc=$?
+    report "0 session: this session spends from its own login again (home-cfg)." "$rc $out" \
+        "borrow off: a folder that no longer exists does not keep the session from going home"
+    report yes "$([ "$b/link/cfg" -ef "$b/home-cfg" ] && echo yes || echo no)" "borrow off: ... and the link names the home folder"
+    report "" "$(borrow_locks_left "$b")" "borrow off: ... leaving no lock behind"
 fi
 }
 

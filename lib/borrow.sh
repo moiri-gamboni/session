@@ -9,10 +9,12 @@
 # What makes the move possible is a borrow link: Claude Code is launched with
 # CLAUDE_CONFIG_DIR naming <D>/cfg, a symbolic link, beside <D>/home, a second
 # symbolic link to the folder the session started on that never moves. Claude
-# Code reads its credentials, identity and settings through the path it was
-# given and never resolves it, so repointing <D>/cfg with one rename moves the
-# next request, the limits it reports and the status line onto the other folder
-# without a restart (session_borrow_dir, lib/common.sh, recognises the layout).
+# Code reads its credentials and identity through the path it was given and
+# resolves that path only to name the twin lock (borrow_locked), so repointing
+# <D>/cfg with one rename moves the next request, the limits it reports and the
+# status line onto the other folder without a restart (session_borrow_dir,
+# lib/common.sh, recognises the layout). What the session read when it started,
+# its settings included, stays in force after a move.
 #
 # Whatever launches Claude Code makes the link; this verb neither creates one
 # nor removes one. A link removed under a live process makes Claude Code
@@ -45,11 +47,14 @@ borrow_no_link() {
 }
 
 # Repoints D/cfg with one rename, so a reader never finds it missing: the new
-# link is made beside it and moved over it. perl, because BSD mv has no -T.
+# link is made beside it and moved over it. perl, because BSD mv has no -T. The
+# link is made with -n: a leftover under the same name that points at a directory
+# would otherwise have the new link made inside that directory, with success
+# reported and the leftover moved over cfg.
 borrow_repoint() {  # D TARGET
   local d="$1" tmp err
   tmp="$d/cfg.borrow.$$"
-  err=$({ ln -s "$2" "$tmp" && perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$d/cfg"; } 2>&1) && return 0
+  err=$({ ln -sn "$2" "$tmp" && perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp" "$d/cfg"; } 2>&1) && return 0
   rm -f "$tmp"
   echo "session borrow: could not repoint $d/cfg: $err; nothing was changed" >&2
   return 1
@@ -72,18 +77,21 @@ borrow_unlock() {  # LOCK_DIRS_NEWLINE_SEPARATED
 # the new pair is dropped and the login being left is signed out. A write that
 # straddles the rename puts one folder's token or account into the other's file.
 # The folder being left is the one locked because it is the one this session's
-# own writers are in flight on. It is named by its resolved path, which is what
-# Claude Code's own locks are named by, and every lock is released by that same
-# path on every way out, newest first.
+# own writers are in flight on. The verb names it by its resolved path, not by
+# the link, so that releasing the locks after the rename addresses the same
+# directories it took: the link names the other folder by then. Every lock is
+# released on every way out, newest first.
 borrow_locked() {  # D TARGET
   local d="$1" o l p rc held=""
   o=$(realpath_of "$d/cfg")
   for l in "$o/.oauth_refresh.lock:60" "$o.lock:60" "$o/.storage-write.lock:15" "$o/.claude.json.lock:60"; do
     p=${l%:*}
     acct_dir_lock "$p" "${l##*:}"; rc=$?
-    # The twin sits beside the folder, where it may not be ours to write, and
-    # Claude Code goes without it then too.
-    [ "$p" = "$o.lock" ] && [ "$rc" = 2 ] && continue
+    # A lock that cannot be created (the folder is gone, or not ours to write,
+    # or for the twin its parent is not) means nothing can be writing there, so
+    # it is skipped: the way home must not be refused for a folder that has gone.
+    # One that is held still refuses.
+    [ "$rc" = 2 ] && continue
     if [ "$rc" != 0 ]; then
       borrow_unlock "$held"
       echo "session borrow: a token renewal or a credential write is under way in ${o##*/} ($p); nothing was changed, try again in a moment" >&2
