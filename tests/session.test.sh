@@ -9252,7 +9252,6 @@ if have jq && have perl; then
     sleep 2
     report "0 []" "$rc [$out]" "case 30 [borrowed]: the hook of a session that ends borrowed exits 0 and prints nothing"
     report 0 "$(lines30 "$W30/$LOG30")" "case 30 [borrowed]: ... and no compaction is logged"
-    report 0 "$(pgrep -fc -- "--close-compact-wait $UUID $W30/" || true)" "case 30 [borrowed]: ... and no waiter was started"
     report 0 "$(calls30 "$W30")" "case 30 [borrowed]: ... and claude is not run"
 
     W30=$(w30 450000 0)

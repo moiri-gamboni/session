@@ -321,7 +321,7 @@ session_nondefault_cfg() {
 session_borrow_dir() {
   local c="${SESSION_CFG%/}" d
   [ -L "$c" ] && [ "${c##*/}" = cfg ] || return 1
-  case "$c" in */*) d="${c%/*}"; [ -n "$d" ] || d=/ ;; *) d=. ;; esac
+  d="${c%/*}"
   [ -L "$d/home" ] || return 1
   printf '%s\n' "$d"
 }
