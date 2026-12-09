@@ -55,6 +55,48 @@ borrow_repoint() {  # D TARGET
   return 1
 }
 
+borrow_unlock() {  # LOCK_DIRS_NEWLINE_SEPARATED
+  local p
+  while IFS= read -r p; do
+    [ -z "$p" ] || acct_dir_unlock "$p"
+  done <<<"$1"
+}
+
+# Repoints D/cfg under the locks Claude Code takes around its own credential and
+# config writes, on the folder being left: the refresh lock, its twin beside the
+# folder and the storage lock, in the order acct_swap takes them and for the same
+# reason (lib/account.sh §7), then the one around a .claude.json save. A token
+# renewal reads the refresh token, posts it, and stores the new pair only if the
+# credentials file still holds the token it read. A repoint that lands between
+# the read and the store makes the store compare against the other folder's file:
+# the new pair is dropped and the login being left is signed out. A write that
+# straddles the rename puts one folder's token or account into the other's file.
+# The folder being left is the one locked because it is the one this session's
+# own writers are in flight on. It is named by its resolved path, which is what
+# Claude Code's own locks are named by, and every lock is released by that same
+# path on every way out, newest first.
+borrow_locked() {  # D TARGET
+  local d="$1" o l p rc held=""
+  o=$(realpath_of "$d/cfg")
+  for l in "$o/.oauth_refresh.lock:60" "$o.lock:60" "$o/.storage-write.lock:15" "$o/.claude.json.lock:60"; do
+    p=${l%:*}
+    acct_dir_lock "$p" "${l##*:}"; rc=$?
+    # The twin sits beside the folder, where it may not be ours to write, and
+    # Claude Code goes without it then too.
+    [ "$p" = "$o.lock" ] && [ "$rc" = 2 ] && continue
+    if [ "$rc" != 0 ]; then
+      borrow_unlock "$held"
+      echo "session borrow: a token renewal or a credential write is under way in ${o##*/} ($p); nothing was changed, try again in a moment" >&2
+      return 1
+    fi
+    held="$p
+$held"
+  done
+  borrow_repoint "$d" "$2"; rc=$?
+  borrow_unlock "$held"
+  return $rc
+}
+
 borrow_on() {
   local d e missing=""
   if ! d=$(session_borrow_dir); then
@@ -80,7 +122,7 @@ borrow_on() {
     echo "session borrow: the two config folders do not share:$missing. A session moved now would leave that state behind; nothing was changed (README, \"Borrowing the primary folder's login\")" >&2
     return 1
   fi
-  borrow_repoint "$d" "$SESSION_PRIMARY_CFG" || return 1
+  borrow_locked "$d" "$SESSION_PRIMARY_CFG" || return 1
   echo "session: this session now spends from the primary config folder's login ($(borrow_name "$SESSION_PRIMARY_CFG")). Limits, /status, /login, /logout and session account act there, and the conversation is sent under that login's organisation. Its claude.ai connectors are left as they are (no reload). /return-login brings it back."
 }
 
@@ -94,7 +136,7 @@ borrow_off() {
     echo "session: not borrowing: this session spends from its own login ($(borrow_name "$d/home"))"
     return 0
   fi
-  borrow_repoint "$d" "$(readlink "$d/home")" || return 1
+  borrow_locked "$d" "$(readlink "$d/home")" || return 1
   echo "session: this session spends from its own login again ($(borrow_name "$d/home"))."
 }
 

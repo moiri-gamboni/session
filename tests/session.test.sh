@@ -1005,6 +1005,17 @@ claude_bsess() {
         SESSION_DATA_DIR="$b/data" "$@"
 }
 
+# The lock directories Claude Code takes around a credential or config write,
+# for both folders of a borrow world: the ones that exist, one per line.
+borrow_locks_left() {  # WORLD
+    local f l
+    for f in home-cfg primary-cfg; do
+        for l in "$1/$f/.oauth_refresh.lock" "$1/$f/.storage-write.lock" "$1/$f/.claude.json.lock" "$1/$f.lock"; do
+            if [ -e "$l" ]; then printf '%s\n' "$l"; fi
+        done
+    done
+}
+
 # A PATH holding the usual tools MINUS one, for the "this host has no tmux"
 # branches. Symlinks, so the excluded name is genuinely unreachable.
 minipath() {  # EXCLUDED -> bin dir
@@ -2730,6 +2741,59 @@ else
     report yes "$(case "$out" in *"; nothing was changed") echo yes ;; *) echo no ;; esac)" "borrow on: ... and that nothing was changed"
     report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... and the link has not moved"
     report "cfg home" "$(cd "$b/link" && echo *)" "borrow on: ... and no temporary link is left"
+    report "" "$(borrow_locks_left "$b")" "borrow on: ... and none of its locks is left"
+fi
+}
+
+# The move waits for every lock Claude Code takes around a credential or config
+# write of the folder being left, and refuses when one stays held; the waits are
+# the behaviour under test, about a second each at SESSION_LOCK_WAIT=1.
+sec_borrow_lock_busy() {
+echo "--- session borrow, a renewal or a write under way ---"
+
+if ! have jq; then
+    skip "session borrow, locks" "no jq"
+else
+    for held in home-cfg/.oauth_refresh.lock home-cfg.lock home-cfg/.storage-write.lock home-cfg/.claude.json.lock; do
+        b=$(borrow_world)
+        bp=$(cd -P "$b" && pwd -P)
+        mkdir "$b/$held"
+        out=$(bsess "$b" SESSION_LOCK_WAIT=1 -- borrow on 2>&1 >/dev/null); rc=$?
+        report "1 session borrow: a token renewal or a credential write is under way in home-cfg ($bp/$held); nothing was changed, try again in a moment" \
+            "$rc $out" "borrow on: $held held by someone else refuses, naming it"
+        report "$b/home-cfg" "$(readlink "$b/link/cfg")" "borrow on: ... the link has not moved"
+        report "$b/$held" "$(borrow_locks_left "$b")" "borrow on: ... the held lock is still there and no other is left"
+    done
+fi
+}
+
+sec_borrow_lock_stale() {
+echo "--- session borrow, a lock nobody holds any more ---"
+
+if ! have jq || ! have perl; then
+    skip "session borrow, stale lock" "no jq or perl"
+else
+    b=$(borrow_world)
+    mkdir "$b/home-cfg/.oauth_refresh.lock"
+    perl -e 'my $t = time - 120; utime $t, $t, $ARGV[0] or die "$!"' "$b/home-cfg/.oauth_refresh.lock"
+    bsess "$b" SESSION_LOCK_WAIT=1 -- borrow on >/dev/null 2>&1; rc=$?
+    report 0 "$rc" "borrow on: a lock older than a minute is taken over"
+    report yes "$([ "$b/link/cfg" -ef "$b/primary-cfg" ] && echo yes || echo no)" "borrow on: ... and the link moved"
+    report "" "$(borrow_locks_left "$b")" "borrow on: ... leaving none behind"
+fi
+}
+
+sec_borrow_lock_released() {
+echo "--- session borrow, locks of its own ---"
+
+if ! have jq; then
+    skip "session borrow, locks released" "no jq"
+else
+    b=$(borrow_world)
+    bsess "$b" -- borrow on >/dev/null 2>&1
+    report "" "$(borrow_locks_left "$b")" "borrow on: no lock of either folder outlives it"
+    bsess "$b" -- borrow off >/dev/null 2>&1
+    report "" "$(borrow_locks_left "$b")" "borrow off: nor does one outlive the way back"
 fi
 }
 
